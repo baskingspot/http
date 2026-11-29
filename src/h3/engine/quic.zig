@@ -450,10 +450,10 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                             self.write_offset = 0;
                         },
                         .reset => |reset| {
-                            // The stream is already being torn down; a failure
-                            // here changes nothing.
+                            // The code is the session's: H3_MESSAGE_ERROR,
+                            // H3_REQUEST_CANCELLED, or an internal one.
                             if (self.find(reset.stream_id)) |stream| {
-                                stream.shutdown(self.io, .both) catch |err| switch (err) {
+                                stream.reset(self.io, reset.code) catch |err| switch (err) {
                                     error.StreamClosed, error.ConnectionClosed => {},
                                     else => {},
                                 };
@@ -461,7 +461,7 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                         },
                         .stop_sending => |stop| {
                             if (self.find(stop.stream_id)) |stream| {
-                                stream.shutdown(self.io, .recv) catch |err| switch (err) {
+                                stream.stopSending(self.io, stop.code) catch |err| switch (err) {
                                     error.StreamClosed, error.ConnectionClosed => {},
                                     else => {},
                                 };
