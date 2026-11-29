@@ -1335,6 +1335,35 @@ test "a payload split across two receives keeps its prefix" {
     try testing.expect(request.end_stream);
 }
 
+test "an increment past what the encoder sent closes the connection" {
+    var client = try Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = 2,
+        .decoder_stream = 6,
+    });
+    defer client.deinit(testing.allocator);
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .encoder_stream = 11,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+
+    try initSettings(testing.allocator, &client, &server);
+
+    // The server has inserted nothing, so an increment of one is past what it
+    // sent (RFC 9204 §4.4.3).
+    _ = server.receive(testing.allocator, 6, &.{0x01}, false);
+
+    try testing.expect(server.isClosed());
+    const event = (try server.nextEvent(testing.allocator)).?;
+    try testing.expectEqual(
+        error_code.Code.qpack_decoder_stream_error,
+        event.connection_error.code,
+    );
+}
+
 test "a zero insert count increment on the peer decoder stream closes the connection" {
     var client = try Session.init(testing.allocator, .{
         .role = .client,
