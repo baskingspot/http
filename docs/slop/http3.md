@@ -324,12 +324,15 @@ the per-stream send buffer does not reclaim acknowledged space.
   h3spec-build` compiles it from Hackage with GHC 9.8 into
   `.zig-cache/h3spec`; `just h3spec` runs it against a started
   `just example-h3`. It is not in CI, because both steps need the network.
-- On 2026-11-28 the suite ran 86 cases: 57 pass, 29 fail, 2 pending. A single
-  run against one server gives a different, larger failure set, and the set
-  changes with h3spec's seed: a case that fails by timeout leaves its
+- On 2026-11-28 the suite ran 86 cases one at a time, each against a fresh
+  server: 56 pass, 29 fail, 1 pending. The pending case is h3spec's own skip,
+  "0-RTT is not possible", for CRYPTO in 0-RTT. A single run against one
+  server is not a usable tally: a case that fails by timeout leaves its
   connection open, the example serves one connection at a time, and the next
-  case waits for the idle timeout. Run the cases one at a time with `-m` for
-  the stable answer. The 29 failures: 16 in `quic` and its TLS path, 10 where
+  cases wait for the idle timeout, so the failure set changes with h3spec's
+  seed. In that mode the two cases that need a fourth unidirectional stream
+  are marked pending instead ("no unidirectional stream beyond the three a
+  client needs"). The 29 failures: 16 in `quic` and its TLS path, 10 where
   a malformed-request reset carries application code 0 instead of
   H3_MESSAGE_ERROR (the engine drops `reset.code`; `quic-io` has no reset
   with a code), two where an unknown frame on the control stream is buffered

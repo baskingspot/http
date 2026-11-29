@@ -151,7 +151,9 @@ h3spec-build:
     mkdir -p .zig-cache/h3spec
     nix-shell -I "nixpkgs=https://github.com/NixOS/nixpkgs/archive/$rev.tar.gz" \
         -p haskell.compiler.ghc98 cabal-install zlib openssl pkg-config \
-        --run "cabal install h3spec --installdir=$PWD/.zig-cache/h3spec/bin --overwrite-policy=always"
+        --run "cabal update && cabal install h3spec-0.1.15 \
+            --index-state=2026-11-29T00:00:00Z \
+            --installdir=$PWD/.zig-cache/h3spec/bin --overwrite-policy=always"
 
 [doc("Run h3spec against the HTTP/3 example on 127.0.0.1:8443 (start `just example-h3` first). Pass a case description to run one case, e.g. `just h3spec \"a control stream is closed\"`; extra args go to h3spec. Build it once with `just h3spec-build`; it is not in the dev shell")]
 [group("test")]
