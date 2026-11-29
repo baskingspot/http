@@ -1208,8 +1208,14 @@ test "a payload split across two receives keeps its prefix" {
     const cut = write.bytes.len / 2;
     try testing.expect(cut > 4);
     try testing.expect(cut < write.bytes.len);
-    try testing.expectEqual(cut, server.receive(testing.allocator, write.stream_id, write.bytes[0..cut], false));
-    try testing.expectEqual(write.bytes.len - cut, server.receive(testing.allocator, write.stream_id, write.bytes[cut..], write.fin));
+    try testing.expectEqual(
+        cut,
+        server.receive(testing.allocator, write.stream_id, write.bytes[0..cut], false),
+    );
+    try testing.expectEqual(
+        write.bytes.len - cut,
+        server.receive(testing.allocator, write.stream_id, write.bytes[cut..], write.fin),
+    );
     client.release(testing.allocator);
 
     const request = (try server.nextEvent(testing.allocator)).?.request;
