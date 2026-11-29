@@ -1343,6 +1343,7 @@ test "a zero insert count increment on the peer decoder stream closes the connec
     var server = try Session.init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
+        .encoder_stream = 11,
         .decoder_stream = 7,
     });
     defer server.deinit(testing.allocator);
