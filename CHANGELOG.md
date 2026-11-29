@@ -28,10 +28,15 @@ All notable changes to http are recorded here. The format follows
   and its session state, so the connection keeps serving. The driver imports
   no TLS type and makes no crypto call. `examples/http3_server.zig` answers
   GETs with curl 8.23 over `h3` on the native backend.
-- `Engine.max_body_bytes` is the response body `Exchange.respond` accepts: the
-  smaller of the QUIC stream send buffer and the session's DATA frame buffer.
-  Both are fixed, so a larger body returns `error.ResponseTooLarge` and the
-  driver resets that stream only; the connection stays open.
+- `Exchange.respondStream` starts a streaming HTTP/3 response and returns a
+  `ResponseSink`. `write` accepts one bounded DATA frame or returns 0 under
+  backpressure, `writeAll` waits and retries, and `end` drains the response and
+  sends FIN. A handler that returns without `end` resets the stream and
+  discards queued output. `respond` composes these primitives and no longer
+  has a body-size cap. `h3.Session.submitEnd` queues the FIN without an empty
+  DATA frame.
+  `h3.Session.discardWrites` drops an aborted response without draining it.
+  `h3.Session.deferWrite` rotates a blocked write so other streams can drain.
 - `h3.Session.forgetStream` releases a finished request stream; a connection
   that never forgets one hits `max_streams`. It returns `error.StreamBusy`
   until both halves are closed and no field section is held.
@@ -51,6 +56,10 @@ All notable changes to http are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `Exchange.respond` streams, so `Engine.max_body_bytes` and
+  `Exchange.respond`'s `error.ResponseTooLarge` are removed. A caller that
+  capped a response by reading the constant needs no replacement; a caller
+  that matched the error loses the arm.
 - **Breaking:** `h3.frame.Reader.next` consumes a complete header as soon as it
   parses, even when none of its payload has arrived, so a caller feeds it the
   bytes each read delivered instead of the same buffer again. On
@@ -74,11 +83,12 @@ All notable changes to http are recorded here. The format follows
   v0.4.6 tarball. A consumer that also depends on tls must pin the same commit;
   the tarball and the commit both report 0.4.6 but are different packages.
 - The package now depends on `baskingspot/quic` at
-  `git+https://github.com/baskingspot/quic#0aeedbe4691c89df84d0df4f880ff0a5f62de572`
-  (hash `quic-0.0.0-3wsQmpDsDgCP90LOmY9qrIABLunefS-4ULlYlbHulOfU`), which pins
-  tls at the commit above. A consumer fetches quic even when it uses only
-  `http.h1`; a consumer that also depends on quic must pin the same commit, or
-  the build has two quic packages.
+  `git+https://github.com/baskingspot/quic#30f9c9c182bc55d518a06380adcfbb860a80d2b8`
+  (hash `quic-0.0.0-3wsQmu4CDwCZCKU1DjuUnoVVW0DIutOlY3j4QVJBx6zo`), which pins
+  tls at the commit above and reuses acknowledged stream send-ring storage.
+  A consumer fetches quic even when it uses only `http.h1`; a consumer that
+  also depends on quic must pin the same commit, or the build has two quic
+  packages.
 
 ### Fixed
 

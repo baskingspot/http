@@ -1,7 +1,7 @@
 //! The HTTP/3 client and server drivers over real loopback connections.
 //!
-//! The positive run fetches a small body, a body at the server's fixed send
-//! budget, and two custom headers. It also proves that a body over the caller's
+//! The positive run fetches a small body, a body larger than the QUIC send
+//! ring, and two custom headers. It also proves that a body over the caller's
 //! buffer resets only that request. A short body with a normal FIN is an error
 //! too. The negative run closes the server after a partial response and then
 //! deinitializes the client.
@@ -30,6 +30,7 @@ const Client = http.h3.engine.quic_client.Client(limits);
 
 const small_body = "hello from the h3 client";
 const header_body = "two headers";
+const max_body_len = 4 * limits.stream_ring + 257;
 
 // A `quic-io` endpoint must not move.
 var server_endpoint: Server.Endpoint = undefined;
@@ -49,10 +50,11 @@ fn serverHandle(raw: *anyopaque, exchange: *Server.Exchange) anyerror!void {
     const path = exchange.request.path orelse return error.InvalidPath;
 
     if (std.mem.eql(u8, path, "/max")) {
-        var body: [Server.max_body_bytes]u8 = @splat('m');
+        var body: [max_body_len]u8 = @splat('m');
         try exchange.respond(.ok, "application/octet-stream", &body);
         return;
     }
+    if (std.mem.eql(u8, path, "/abort")) return error.AbortRequest;
     if (std.mem.eql(u8, path, "/headers")) {
         const fields = [_]http.Header{
             .{ .name = ":status", .value = "200" },
@@ -184,10 +186,10 @@ test "the client engine collects bodies and preserves headers" {
     small_buffer[0] = 'X';
     try testing.expectEqualStrings(small_body, small.body);
 
-    var max_buffer: [Server.max_body_bytes]u8 = undefined;
+    var max_buffer: [max_body_len]u8 = undefined;
     var max = try fetch(&connection, "/max", &max_buffer);
     defer max.deinit();
-    const expected_max: [Server.max_body_bytes]u8 = @splat('m');
+    const expected_max: [max_body_len]u8 = @splat('m');
     try testing.expectEqualSlices(u8, &expected_max, max.body);
 
     var tiny_buffer: [4]u8 = undefined;
@@ -211,6 +213,51 @@ test "the client engine collects bodies and preserves headers" {
     try testing.expectEqualStrings("x-second", headers.headers.items[1].name);
     try testing.expectEqualStrings("0123456789abcdef", headers.headers.items[1].value);
     try testing.expectEqualStrings(header_body, headers.body);
+
+    connection.deinit();
+    connected = false;
+    try serving.await(io);
+    joined = true;
+}
+
+test "a stopped request fails without closing the connection" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var address: quic_io.IpAddress = undefined;
+    defer server_endpoint.deinit(io);
+    try listen(io, &address);
+    var context: Context = .{ .io = io };
+    var serving = try io.concurrent(Server.serve, .{
+        io,
+        testing.allocator,
+        &server_endpoint,
+        Server.Handler{ .context = &context, .handle = serverHandle },
+    });
+    var joined = false;
+    defer if (!joined) {
+        serving.cancel(io) catch |err| switch (err) {
+            error.Canceled => {},
+            else => {},
+        };
+    };
+
+    defer client_endpoint.deinit(io);
+    var connection = try connect(io, address);
+    var connected = true;
+    defer if (connected) connection.deinit();
+    var guard = try io.concurrent(watchdog, .{ io, connection.state.connection });
+    defer guard.cancel(io) catch |err| switch (err) {
+        error.Canceled => {},
+    };
+
+    var buffer: [64]u8 = undefined;
+    try testing.expectError(error.StreamReset, fetch(&connection, "/abort", &buffer));
+    var response = try fetch(&connection, "/", &buffer);
+    defer response.deinit();
+    try testing.expectEqual(http.Status.ok, response.status);
+    try testing.expectEqualStrings(small_body, response.body);
 
     connection.deinit();
     connected = false;

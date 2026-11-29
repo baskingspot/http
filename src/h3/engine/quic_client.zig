@@ -196,12 +196,26 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
                                 self.session.release(self.allocator);
                                 return;
                             };
-                            writeStream(self.io, stream, write.bytes, write.fin) catch |err| {
-                                self.setFailure(err);
-                                self.connection.closeWith(
-                                    self.io,
-                                    @backingInt(error_code.Code.internal_error),
-                                );
+                            writeStream(
+                                self.io,
+                                stream,
+                                write.bytes,
+                                write.fin,
+                            ) catch |err| switch (err) {
+                                error.StreamReset => {
+                                    // STOP_SENDING ends this request, not the
+                                    // connection. Let the next request run.
+                                    if (self.current) |exchange| {
+                                        self.reportRequest(exchange, error.StreamReset);
+                                    }
+                                },
+                                else => {
+                                    self.setFailure(err);
+                                    self.connection.closeWith(
+                                        self.io,
+                                        @backingInt(error_code.Code.internal_error),
+                                    );
+                                },
                             };
                         },
                         .reset => |reset| {
