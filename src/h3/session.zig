@@ -2168,6 +2168,48 @@ test "a held section that fails validation ends the stream, not the connection" 
     try server.forgetStream(testing.allocator, 0);
 }
 
+test "a payload split behind a held section parses when the rest arrives" {
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+
+    // A blocked head, then a complete DATA frame header with none of its
+    // payload. The reader holds a header, which is a wait until the FIN says
+    // otherwise, not a truncation.
+    var bytes: [128]u8 = undefined;
+    const framed = try frame.write(&bytes, .headers, &blocked_block);
+    const data = try frame.write(bytes[framed.len..], .data, "body");
+    const total = framed.len + data.len;
+    const cut = framed.len + 2; // the whole frame header, no payload
+    try testing.expectEqual(
+        cut,
+        server.receive(testing.allocator, 0, bytes[0..cut], false),
+    );
+
+    try testing.expectEqual(
+        blocked_encoder.len,
+        server.receive(testing.allocator, 10, &blocked_encoder, false),
+    );
+    const request = (try server.nextEvent(testing.allocator)).?.request;
+    try testing.expectEqualStrings("/blocked", request.head.path.?);
+
+    // Nothing to report yet, and the connection stays up.
+    try testing.expect((try server.nextEvent(testing.allocator)) == null);
+    try testing.expect(!server.isClosed());
+
+    // The payload arrives.
+    try testing.expectEqual(
+        total - cut,
+        server.receive(testing.allocator, 0, bytes[cut..total], false),
+    );
+    const body = (try server.nextEvent(testing.allocator)).?.data;
+    try testing.expectEqualStrings("body", body.bytes);
+    try testing.expect(!server.isClosed());
+}
+
 test "a frame that ends at the FIN behind a held section is a frame error" {
     // A header cut in the middle, and a payload that promises more than the
     // FIN delivered. Both are H3_FRAME_ERROR, not a wait.
