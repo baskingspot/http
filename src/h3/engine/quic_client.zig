@@ -98,6 +98,9 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
         const Entry = struct {
             id: u62,
             stream: quic_io.Stream,
+            /// The peer half ended while the session still held this stream's
+            /// field section. `events` finishes the stream when it decodes.
+            pending: bool = false,
         };
 
         const State = struct {
@@ -244,6 +247,7 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
                     self.drain();
                     if (self.failed != null) return;
                 }
+                self.retryPending();
             }
 
             fn dispatch(self: *State, event: session_mod.Event) void {
@@ -370,28 +374,41 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
             fn finish(self: *State, stream: quic_io.Stream) void {
                 self.mutex.lockUncancelable(self.io);
                 defer self.mutex.unlock(self.io);
-                self.finishLocked(stream);
+                if (self.releaseLocked(stream)) return;
+                if (self.session.awaitingSection(@intCast(stream.id))) {
+                    self.pendLocked(stream);
+                    return;
+                }
+
+                // A request that stopped before both halves closed is canceled
+                // so its session entry can be released too.
+                const id: u62 = @intCast(stream.id);
+                if (id & 0x3 == 0) {
+                    self.session.submitReset(
+                        self.allocator,
+                        id,
+                        @backingInt(error_code.Code.request_cancelled),
+                    ) catch |reset_err| ignoreError(reset_err);
+                    self.drain();
+                    _ = self.releaseLocked(stream);
+                }
             }
 
-            fn finishLocked(self: *State, stream: quic_io.Stream) void {
+            /// Keep a stream the session still owes a held section for. Every
+            /// byte is read, so the handle waits for `events` to close it.
+            fn pendLocked(self: *State, stream: quic_io.Stream) void {
+                for (self.entries[0..self.entry_count]) |*entry| {
+                    if (entry.id == @as(u62, @intCast(stream.id))) entry.pending = true;
+                }
+            }
+
+            /// Close the stream once the session released it. Returns false
+            /// while the session still holds it, which is not a failure.
+            fn releaseLocked(self: *State, stream: quic_io.Stream) bool {
                 const id: u62 = @intCast(stream.id);
                 self.session.forgetStream(self.allocator, id) catch |err| switch (err) {
-                    error.StreamBusy => {
-                        // A request that stopped before both halves closed is
-                        // canceled so its session entry can be released too.
-                        if (id & 0x3 == 0) {
-                            self.session.submitReset(
-                                self.allocator,
-                                id,
-                                @backingInt(error_code.Code.request_cancelled),
-                            ) catch |reset_err| ignoreError(reset_err);
-                            self.drain();
-                            self.session.forgetStream(self.allocator, id) catch |forget_err| {
-                                ignoreError(forget_err);
-                            };
-                        }
-                    },
-                    else => {},
+                    error.UnknownStream => {},
+                    else => return false,
                 };
                 self.remove(id);
                 stream.close(self.io);
@@ -399,6 +416,22 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
                     if (self.failed == null and !exchange.done and exchange.failed == null) {
                         self.reportRequest(exchange, error.EndOfStream);
                     }
+                }
+                return true;
+            }
+
+            /// Close the streams whose held field section has decoded.
+            fn retryPending(self: *State) void {
+                var index: usize = 0;
+                while (index < self.entry_count) {
+                    const entry = self.entries[index];
+                    if (!entry.pending) {
+                        index += 1;
+                        continue;
+                    }
+                    // A close frees this slot and moves another entry into it.
+                    if (self.releaseLocked(entry.stream)) continue;
+                    index += 1;
                 }
             }
 
@@ -458,8 +491,11 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
                         @backingInt(error_code.Code.request_cancelled),
                     ) catch |err| ignoreError(err);
                     self.drain();
+                    self.retryPending();
                     if (!exchange.task_started) {
-                        if (self.find(id)) |stream| self.finishLocked(stream);
+                        if (self.find(id)) |stream| {
+                            if (!self.releaseLocked(stream)) self.pendLocked(stream);
+                        }
                     }
                 }
                 self.current = null;
@@ -481,9 +517,9 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
                 state.connection.close(state.io);
                 state.mutex.unlock(state.io);
                 state.group.cancel(state.io);
-                state.control.close(state.io);
-                state.encoder.close(state.io);
-                state.decoder.close(state.io);
+                // Every handle still in the table, including a stream this
+                // driver kept open for a held section.
+                for (state.entries[0..state.entry_count]) |entry| entry.stream.close(state.io);
                 state.session.deinit(allocator);
                 allocator.destroy(state);
                 self.* = undefined;
@@ -599,7 +635,7 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
                     return;
                 }
                 state.group.concurrent(state.io, streamTask, .{ state, stream }) catch |err| {
-                    state.finishLocked(stream);
+                    _ = state.releaseLocked(stream);
                     state.mutex.unlock(state.io);
                     state.fail(err);
                     return;

@@ -105,16 +105,27 @@ instruction. RFC 9204 §4.2 lets an endpoint skip the encoder stream when the
 encoder does not use the dynamic table, so that mode opens no encoder stream
 and cannot block.
 
-The dynamic mode references an entry only after the peer's decoder stream
-acknowledges its insertion, the Known Received Count. A section therefore
-never waits on the encoder stream. The encoder sends Set Dynamic Table
-Capacity and the insert instructions, and it protects every unacknowledged
-entry from eviction: an insert that would drop one is skipped, and the field
-stays literal. It also refuses to reference an entry more than `MaxEntries`
-inserts behind the insertion point, where the modulo Required Insert Count
-would reconstruct to a different value. Per-section reference tracking, which
-allows evicting acknowledged entries and referencing entries still in flight,
-is the next step.
+The dynamic mode tracks field sections by request stream id. `encodeSection`
+may reference three kinds of entry: one the peer has acknowledged, one the peer
+has not, which makes the section arrive blocked, and one the section itself
+inserts, which it then references with a post-base index. The last two need
+room in the peer's `SETTINGS_QPACK_BLOCKED_STREAMS`; when there is none, the
+section falls back to the entries the peer has acknowledged. `encode` takes no
+stream id, so it writes no dynamic reference at all: with no record of the
+section, nothing stops those entries from being evicted under the peer.
+
+A section holds its entries until the peer's decoder stream acknowledges it,
+or cancels the whole stream. Eviction stops at whichever is older, the Known
+Received Count or the oldest entry an unacknowledged section still references,
+and an insert that would cross that line is skipped so the field stays a
+literal. A Section Acknowledgment also raises the Known Received Count to the
+section's Required Insert Count (§2.1.4).
+
+Base is the Insert Count when the section started, so an entry that was
+already there is a pre-Base reference and one the section inserted is
+post-Base. Required Insert Count is one past the newest reference, which keeps
+the declared count inside the `MaxEntries` window the decoder reconstructs it
+in (§4.5.1.1).
 
 Shared primitives:
 
@@ -145,6 +156,20 @@ The decoder emits a Section Acknowledgment on the decoder stream for every
 section it decodes with a non-zero Required Insert Count, and a Stream
 Cancellation when the request stream is reset. Both are instructions, not
 frames, and the session queues them on the decoder stream.
+
+The encoder holds the same limit from its side. It counts the streams with an
+outstanding section that referenced an entry above its Known Received Count,
+and at `SETTINGS_QPACK_BLOCKED_STREAMS` the next section on a new stream uses
+no reference that could block. A Section Acknowledgment on a stream with no
+outstanding section is `QPACK_DECODER_STREAM_ERROR`; a Stream Cancellation is
+not, because a decoder sends one whenever it abandons a stream.
+
+Nothing behind a held section can be read before it, so the session keeps the
+frames that arrive after the section, and its FIN, and parses them once the
+section decodes. `awaitingSection` reports that state. The QUIC drivers keep a
+finished stream open while it holds, because the request has not been handed to
+the handler and the response has not been written; they finish it after
+`nextEvent` produces the delayed events.
 
 ### Instruction streams
 
@@ -285,7 +310,8 @@ them.
 | 14 | streaming responses | a body larger than `stream_ring` arrives byte for byte, and a slow reader applies backpressure |
 | 15 | client engine `h3.engine.quic.Client`, and connection reuse above `quic-io` | the loopback test fetches from the server engine, including a body at `max_body_bytes`; a pool accepts N connections, which needs an endpoint per connection or a multi-connection endpoint in `quic` |
 
-Steps 1 through 9 are done as of 2026-11-23. Steps 2 and 3 were independent
+Steps 1 through 10 are done as of 2026-11-28; step 10's interop check waits
+for the step 11 fixture, which is still open. Steps 2 and 3 were independent
 after step 1. Step 8 needs 2, 4, 5, 6, and 7. Step 9 needs 8 and quic#5's
 `Stream.id`, and makes `quic` a dependency of `http` itself. Steps 10 through 15
 are tracked in `baskingspot/http#32`; step 14 needs a `quic` change first, because

@@ -230,6 +230,11 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
         const Entry = struct {
             id: u62,
             stream: quic_io.Stream,
+            /// The peer half ended while the session still held this stream's
+            /// field section. `events` finishes the stream when it decodes.
+            pending: bool = false,
+            /// A handler is writing this stream's response right now.
+            serving: bool = false,
         };
 
         const Drain = enum { drained, would_block };
@@ -277,38 +282,89 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
             /// stream, free its table entry, and close the QUIC handle, which
             /// is the only thing that returns the stream slot to `quic-io`.
             /// A stream that ended without its local FIN gets a reset first.
+            ///
+            /// A stream whose field section the session still holds stays
+            /// open, because the request has not been read and its response is
+            /// not written. `events` retries once the encoder stream catches
+            /// up and the section decodes.
             fn finish(self: *State, stream: quic_io.Stream) void {
-                const id: u62 = @intCast(stream.id);
-
                 self.mutex.lockUncancelable(self.io);
                 defer self.mutex.unlock(self.io);
 
-                self.session.forgetStream(self.allocator, id) catch |err| switch (err) {
-                    error.StreamBusy => {
-                        self.session.discardWrites(self.allocator, id);
-                        self.write_offset = 0;
-                        self.session.submitReset(
-                            self.allocator,
-                            id,
-                            @backingInt(error_code.Code.internal_error),
-                        ) catch |submit_err| switch (submit_err) {
-                            error.ConnectionClosed, error.UnknownStream => {},
-                            else => {},
-                        };
-                        _ = self.drain(id);
-                        self.session.forgetStream(
-                            self.allocator,
-                            id,
-                        ) catch |forget_err| switch (forget_err) {
-                            error.StreamBusy => {},
-                            else => {},
-                        };
-                    },
-                    error.UnknownStream => {},
+                if (self.release(stream)) return;
+                // A held section, or a handler still writing the response: the
+                // stream is not stuck, so `events` waits for it.
+                if (self.session.awaitingSection(@intCast(stream.id)) or self.isServing(stream)) {
+                    self.pendLocked(stream);
+                    return;
+                }
+
+                // A request that stopped before its local half closed is
+                // canceled so the session can release it.
+                const id: u62 = @intCast(stream.id);
+                self.session.discardWrites(self.allocator, id);
+                self.write_offset = 0;
+                self.session.submitReset(
+                    self.allocator,
+                    id,
+                    @backingInt(error_code.Code.internal_error),
+                ) catch |submit_err| switch (submit_err) {
+                    error.ConnectionClosed, error.UnknownStream => {},
                     else => {},
+                };
+                _ = self.drain(id);
+                _ = self.release(stream);
+            }
+
+            fn setServing(self: *State, stream_id: u62, value: bool) void {
+                for (self.entries[0..self.entry_count]) |*entry| {
+                    if (entry.id == stream_id) entry.serving = value;
+                }
+            }
+
+            /// Whether a handler is writing this stream's response.
+            fn isServing(self: *State, stream: quic_io.Stream) bool {
+                for (self.entries[0..self.entry_count]) |entry| {
+                    if (entry.id == @as(u62, @intCast(stream.id))) return entry.serving;
+                }
+                return false;
+            }
+
+            /// Keep a stream the session still owes a held section for. Every
+            /// byte is read, so the handle waits for `events` to close it.
+            fn pendLocked(self: *State, stream: quic_io.Stream) void {
+                for (self.entries[0..self.entry_count]) |*entry| {
+                    if (entry.id == @as(u62, @intCast(stream.id))) entry.pending = true;
+                }
+            }
+
+            /// Close the stream once the session released it. Returns false
+            /// while the session still holds it, for a held section or because
+            /// the response is still draining; neither is a failure.
+            fn release(self: *State, stream: quic_io.Stream) bool {
+                const id: u62 = @intCast(stream.id);
+                self.session.forgetStream(self.allocator, id) catch |err| switch (err) {
+                    error.UnknownStream => {},
+                    else => return false,
                 };
                 self.remove(id);
                 stream.close(self.io);
+                return true;
+            }
+
+            /// Close the streams whose held field section has decoded.
+            fn retryPending(self: *State) void {
+                var index: usize = 0;
+                while (index < self.entry_count) {
+                    const entry = self.entries[index];
+                    if (!entry.pending) {
+                        index += 1;
+                        continue;
+                    }
+                    // A close frees this slot and moves another entry into it.
+                    if (self.release(entry.stream)) continue;
+                    index += 1;
+                }
             }
 
             /// Close this connection once. A second caller changes nothing:
@@ -440,6 +496,8 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                             };
                             exchange.request = exchange.owned.request;
                             defer exchange.owned.deinit(self.allocator);
+                            self.setServing(request.stream_id, true);
+                            defer self.setServing(request.stream_id, false);
                             self.handler.handle(self.handler.context, &exchange) catch {
                                 self.session.discardWrites(self.allocator, request.stream_id);
                                 self.write_offset = 0;
@@ -487,6 +545,7 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                     if (self.failed.load(.monotonic)) return;
                 }
                 _ = self.drain(null);
+                self.retryPending();
             }
         };
 
@@ -585,9 +644,9 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
             state.group.await(io) catch |err| switch (err) {
                 error.Canceled => {},
             };
-            control.close(io);
-            encoder.close(io);
-            decoder.close(io);
+            // Every handle still in the table, including a stream this driver
+            // kept open for a held section and any request nobody finished.
+            for (state.entries[0..state.entry_count]) |entry| entry.stream.close(io);
         }
 
         fn streamTask(state: *State, stream: quic_io.Stream) Io.Cancelable!void {

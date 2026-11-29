@@ -132,6 +132,16 @@ fn serverHandle(raw: *anyopaque, exchange: *Engine.Exchange) anyerror!void {
     try exchange.respond(.ok, "text/plain", body);
 }
 
+/// A response from the static table alone: `:status 200` is an exact static
+/// pair, so the server's encoder inserts nothing and the section declares a
+/// Required Insert Count of zero.
+fn staticHandle(_: *anyopaque, exchange: *Engine.Exchange) anyerror!void {
+    try exchange.session.submitResponse(exchange.allocator, exchange.stream_id, &.{
+        .{ .name = ":status", .value = "200" },
+    }, false);
+    try exchange.session.submitData(exchange.allocator, exchange.stream_id, body, true);
+}
+
 const Outcome = struct {
     status: ?http.Status = null,
     bytes: [large_body.len]u8 = undefined,
@@ -147,13 +157,22 @@ const Client = struct {
     session: http.h3.Session,
     connection: quic_io.Connection,
     control: quic_io.Stream,
+    encoder: ?quic_io.Stream = null,
+    decoder: ?quic_io.Stream = null,
     request: ?quic_io.Stream = null,
     other_request: ?quic_io.Stream = null,
     outcome: Outcome = .{},
     other_outcome: Outcome = .{},
+    settings: bool = false,
 
     fn find(self: *Client, id: u62) ?quic_io.Stream {
         if (@as(u62, @intCast(self.control.id)) == id) return self.control;
+        if (self.encoder) |stream| {
+            if (@as(u62, @intCast(stream.id)) == id) return stream;
+        }
+        if (self.decoder) |stream| {
+            if (@as(u62, @intCast(stream.id)) == id) return stream;
+        }
         if (self.request) |stream| {
             if (@as(u62, @intCast(stream.id)) == id) return stream;
         }
@@ -236,6 +255,7 @@ const Client = struct {
                         outcome.reset = true;
                     }
                 },
+                .settings => self.settings = true,
                 .connection_error => return error.ConnectionError,
                 .stream_error => return error.StreamError,
                 else => {},
@@ -559,4 +579,150 @@ test "the guide's streaming snippet type-checks" {
         }
     };
     _ = &snippet.run;
+}
+
+test "a request head that arrives blocked is served, not reset" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var address: quic_io.IpAddress = undefined;
+    const server_socket = bound: {
+        var port: u16 = 47901;
+        while (port < 47951) : (port += 1) {
+            address = .{ .ip4 = .loopback(port) };
+            break :bound address.bind(io, .{ .mode = .dgram }) catch continue;
+        }
+        return error.NoFreePort;
+    };
+    defer server_endpoint.deinit(io);
+    try server_endpoint.listen(testing.allocator, .{
+        .io = io,
+        .socket = server_socket,
+        .certificate = server_cert,
+        .key = server_key,
+        .alpn = &.{"h3"},
+        .parameters = .{
+            .max_idle_timeout = 10_000,
+            .initial_max_streams_bidi = 4,
+            .initial_max_streams_uni = 4,
+        },
+    });
+
+    var context: Context = .{ .io = io };
+    var serving = try io.concurrent(Engine.serve, .{
+        io,
+        testing.allocator,
+        &server_endpoint,
+        Engine.Handler{ .context = &context, .handle = staticHandle },
+    });
+    var joined = false;
+    defer if (!joined) {
+        serving.cancel(io) catch |err| switch (err) {
+            error.Canceled => {},
+            else => {},
+        };
+    };
+
+    const local: quic_io.IpAddress = .{ .ip4 = .loopback(0) };
+    const client_socket = try local.bind(io, .{ .mode = .dgram });
+    defer client_endpoint.deinit(io);
+    const connection = try client_endpoint.connect(testing.allocator, .{
+        .io = io,
+        .socket = client_socket,
+        .peer = address,
+        .server_name = "test.local",
+        .alpn = &.{"h3"},
+        .trust = .insecure,
+        .parameters = .{
+            .max_idle_timeout = 10_000,
+            .initial_max_streams_bidi = 1,
+            .initial_max_streams_uni = 4,
+        },
+    });
+
+    var guard = try io.concurrent(watchdog, .{ io, connection });
+    defer guard.cancel(io) catch |err| switch (err) {
+        error.Canceled => {},
+    };
+
+    const control = try connection.openStream(io, .uni);
+    const encoder = try connection.openStream(io, .uni);
+    const decoder = try connection.openStream(io, .uni);
+    var client: Client = .{
+        .io = io,
+        .allocator = testing.allocator,
+        .session = undefined,
+        .connection = connection,
+        .control = control,
+        .encoder = encoder,
+        .decoder = decoder,
+    };
+    client.session = try http.h3.Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = @intCast(control.id),
+        .encoder_stream = @intCast(encoder.id),
+        .decoder_stream = @intCast(decoder.id),
+        .qpack_max_table_capacity = 4096,
+        .qpack_blocked_streams = 16,
+        .max_field_section_size = 16 * 1024,
+        .max_streams = 16,
+        .max_fields = 64,
+        .max_in_header_block = 16 * 1024,
+        .max_control_frame = 16 * 1024,
+        .max_data_event = 16 * 1024,
+        .max_blocked_bytes = 64 * 1024,
+    });
+    defer client.session.deinit(testing.allocator);
+    try client.drain();
+
+    // The server's SETTINGS carry the table capacity and the blocked-stream
+    // limit the client's encoder obeys.
+    while (!client.settings) {
+        const stream = try connection.acceptStream(io);
+        var buffer: [4096]u8 = undefined;
+        while (!client.settings) {
+            var vectors = [1][]u8{&buffer};
+            const n = stream.read(io, &vectors) catch break;
+            if (n == 0) break;
+            try client.feed(@intCast(stream.id), buffer[0..n]);
+        }
+    }
+
+    const stream = try connection.openStream(io, .bidi);
+    const id: u62 = @intCast(stream.id);
+    client.request = stream;
+    // :authority is not in the static table, so the encoder inserts it and
+    // references the entry post-base: the head declares a Required Insert
+    // Count the server does not have yet.
+    try client.session.submitRequest(testing.allocator, id, &.{
+        .{ .name = ":method", .value = "GET" },
+        .{ .name = ":scheme", .value = "https" },
+        .{ .name = ":authority", .value = "blocked.test" },
+        .{ .name = ":path", .value = "/blocked" },
+    }, true);
+
+    // Send the head alone, let the server hold it, then send the insert. The
+    // head carries the FIN, so the server's stream ends while its section is
+    // held: the state the driver has to wait out.
+    {
+        const action = client.session.nextAction().?;
+        const write = action.write;
+        try testing.expectEqual(id, write.stream_id);
+        try client.writeStream(stream, write.bytes, write.fin);
+        client.session.release(testing.allocator);
+    }
+    try Io.sleep(io, .{ .nanoseconds = 20 * std.time.ns_per_ms }, .awake);
+    try client.drain();
+
+    try client.readResponse(stream, id);
+
+    try testing.expect(!client.outcome.reset);
+    try testing.expectEqual(http.Status.ok, client.outcome.status orelse
+        return error.NoResponse);
+    try testing.expectEqualStrings(body, client.outcome.bytes[0..client.outcome.len]);
+
+    connection.close(io);
+    try serving.await(io);
+    joined = true;
 }
