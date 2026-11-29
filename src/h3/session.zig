@@ -618,18 +618,20 @@ pub const Session = struct {
             },
 
             else => {
-                // An unknown extension frame. The control stream ignores it
-                // after SETTINGS; a request stream ignores it outright.
+                // An unknown frame type is ignored, whatever its length and
+                // whichever stream it is on (RFC 9114 §7.2.8). Nothing reads
+                // the payload, so nothing buffers it: `chunk.payload` was
+                // already taken from the cursor by the frame reader.
+                //
+                // The control stream still sees the frame once, at its end,
+                // because SETTINGS must be the first frame there (§6.2.1) and
+                // only the control state can tell.
                 if (stream.kind != .control) return;
-                try self.appendAssembly(allocator, stream, chunk.payload);
                 if (!chunk.end) return;
-
-                const payload = stream.assembly[0..stream.assembly_len];
-                stream.assembly_len = 0;
-                const value = frame.body(chunk.header, payload) catch {
-                    return self.fail(allocator, .frame_error);
-                };
-                try self.onControl(allocator, value);
+                try self.onControl(allocator, .{ .unknown = .{
+                    .frame_type = @backingInt(chunk.header.frame_type),
+                    .payload = "",
+                } });
             },
         }
     }
@@ -1361,6 +1363,69 @@ test "a zero insert count increment on the peer decoder stream closes the connec
         error_code.Code.qpack_decoder_stream_error,
         event.connection_error.code,
     );
+}
+
+test "an unknown control-stream frame before SETTINGS is still an error" {
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+
+    // The peer's control stream announces itself, then sends an unknown frame
+    // before SETTINGS. RFC 9114 §6.2.1: SETTINGS must be the first frame, so
+    // this is a missing-settings error, not a frame to ignore.
+    _ = server.receive(testing.allocator, 2, &.{0x00}, false);
+    _ = server.receive(testing.allocator, 2, &.{ 0x21, 0x01, 0x00 }, false);
+
+    try testing.expect(server.isClosed());
+    const event = (try server.nextEvent(testing.allocator)).?;
+    try testing.expectEqual(
+        error_code.Code.missing_settings,
+        event.connection_error.code,
+    );
+}
+
+test "an unknown control-stream frame is ignored, not buffered" {
+    var client = try Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = 2,
+        .decoder_stream = 6,
+    });
+    defer client.deinit(testing.allocator);
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+
+    // The client's control stream is 2; SETTINGS are on it and processed.
+    try initSettings(testing.allocator, &client, &server);
+
+    // An unknown frame type (0x21) whose payload is longer than
+    // `max_control_frame`. RFC 9114 §7.2.8: ignore it, whatever its length.
+    // The header travels with the first payload bytes, so the frame reader
+    // consumes it in a single call (see #54 for what happens otherwise).
+    var wire: [5 + 1024]u8 = undefined;
+    const header = [_]u8{ 0x21, 0x80, 0x00, 0x40, 0x01 };
+    @memcpy(wire[0..5], &header);
+    @memset(wire[5..], 0);
+
+    // The first call carries the header and 1024 payload bytes; the rest of
+    // the 16385-byte payload follows in 1024-byte pieces.
+    _ = server.receive(testing.allocator, 2, &wire, false);
+    var zeros: [1024]u8 = @splat(0);
+    var remaining: usize = 16385 - 1024;
+    while (remaining != 0) {
+        const take = @min(zeros.len, remaining);
+        _ = server.receive(testing.allocator, 2, zeros[0..take], false);
+        remaining -= take;
+    }
+
+    try testing.expect(!server.isClosed());
+    try testing.expect(try server.nextEvent(testing.allocator) == null);
 }
 
 /// Drain one write from `from` into `to`, requiring full consumption.
