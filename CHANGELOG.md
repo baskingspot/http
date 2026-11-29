@@ -130,6 +130,11 @@ All notable changes to http are recorded here. The format follows
 
 ### Fixed
 
+- `qpack.encoder_stream.apply` copies the referenced name into the end of the
+  caller's scratch buffer. A caller that parsed and applied with one buffer had
+  the instruction's value overwritten by the name copy, so the table stored a
+  corrupt value. Use a buffer that holds both, or keep the two separate.
+
 - The h1 readiness engines enforce `Limits.write_timeout` for streams. Source
   expiry reports `error.StreamIdleTimeout`, closes the source once, and releases
   its slot. Activity on another connection no longer forces an early source
