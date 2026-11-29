@@ -622,6 +622,16 @@ pub const Session = struct {
                 // whichever stream it is on (RFC 9114 §7.2.8). Nothing reads
                 // the payload, so nothing buffers it: `chunk.payload` was
                 // already taken from the cursor by the frame reader.
+                //
+                // The control stream still sees the frame once, at its end,
+                // because SETTINGS must be the first frame there (§6.2.1) and
+                // only the control state can tell.
+                if (stream.kind != .control) return;
+                if (!chunk.end) return;
+                try self.onControl(allocator, .{ .unknown = .{
+                    .frame_type = @backingInt(chunk.header.frame_type),
+                    .payload = "",
+                } });
             },
         }
     }
@@ -1351,6 +1361,28 @@ test "a zero insert count increment on the peer decoder stream closes the connec
     const event = (try server.nextEvent(testing.allocator)).?;
     try testing.expectEqual(
         error_code.Code.qpack_decoder_stream_error,
+        event.connection_error.code,
+    );
+}
+
+test "an unknown control-stream frame before SETTINGS is still an error" {
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+
+    // The peer's control stream announces itself, then sends an unknown frame
+    // before SETTINGS. RFC 9114 §6.2.1: SETTINGS must be the first frame, so
+    // this is a missing-settings error, not a frame to ignore.
+    _ = server.receive(testing.allocator, 2, &.{0x00}, false);
+    _ = server.receive(testing.allocator, 2, &.{ 0x21, 0x01, 0x00 }, false);
+
+    try testing.expect(server.isClosed());
+    const event = (try server.nextEvent(testing.allocator)).?;
+    try testing.expectEqual(
+        error_code.Code.missing_settings,
         event.connection_error.code,
     );
 }
