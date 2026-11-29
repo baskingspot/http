@@ -33,7 +33,7 @@ pub fn main(init: std.process.Init) !void {
     const socket = try address.bind(io, .{ .mode = .dgram });
 
     var endpoint: Engine.Endpoint = undefined;
-    try endpoint.listen(init.gpa, .{
+    endpoint.listen(init.gpa, .{
         .io = io,
         .socket = socket,
         .certificate = @embedFile("tls_server_crt"),
@@ -48,7 +48,12 @@ pub fn main(init: std.process.Init) !void {
             .initial_max_streams_bidi = 4,
             .initial_max_streams_uni = 3,
         },
-    });
+    }) catch |err| {
+        // The endpoint owns the socket from the start, so a failed `listen`
+        // still needs `deinit`.
+        endpoint.deinit(io);
+        return err;
+    };
     defer endpoint.deinit(io);
 
     std.debug.print(
