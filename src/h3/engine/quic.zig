@@ -374,6 +374,10 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                 };
             }
 
+            // The connection is gone. Nothing a task does from here may
+            // close it again: that would cancel the group this thread is
+            // waiting on.
+            state.failed.store(true, .monotonic);
             state.group.await(io) catch |err| switch (err) {
                 error.Canceled => {},
             };
