@@ -66,6 +66,10 @@ All notable changes to http are recorded here. The format follows
 
 ### Changed
 
+- The HTTP/3 engines put the session's application error code on the wire: a
+  reset is `RESET_STREAM` carrying `H3_MESSAGE_ERROR` or whatever the session
+  queued, and a stop is `STOP_SENDING` with the same code. Before, both went out
+  with 0 through `shutdown`, so a peer saw `H3_NO_ERROR` for a malformed request.
 - **Breaking:** `Exchange.respond` streams, so `Engine.max_body_bytes` and
   `Exchange.respond`'s `error.ResponseTooLarge` are removed. A caller that
   capped a response by reading the constant needs no replacement; a caller

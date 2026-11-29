@@ -223,12 +223,12 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
                         },
                         .reset => |reset| {
                             if (self.find(reset.stream_id)) |stream| {
-                                stream.shutdown(self.io, .both) catch |err| ignoreError(err);
+                                stream.reset(self.io, reset.code) catch |err| ignoreError(err);
                             }
                         },
                         .stop_sending => |stop| {
                             if (self.find(stop.stream_id)) |stream| {
-                                stream.shutdown(self.io, .recv) catch |err| ignoreError(err);
+                                stream.stopSending(self.io, stop.code) catch |err| ignoreError(err);
                             }
                         },
                         .close => |code| {

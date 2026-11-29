@@ -44,8 +44,8 @@
             .hash = "tls-0.4.6-nf2MKCXDQgCZlpIX2Mi6h1kpohCSmRnFwO3FOScQ2C-T",
         },
         .quic = .{
-            .url = "git+https://github.com/baskingspot/quic#30f9c9c182bc55d518a06380adcfbb860a80d2b8",
-            .hash = "quic-0.0.0-3wsQmu4CDwCZCKU1DjuUnoVVW0DIutOlY3j4QVJBx6zo",
+            .url = "git+https://github.com/baskingspot/quic#8bf5d3fe36202ac74408d15819c4527f52521b6a",
+            .hash = "quic-0.0.0-3wsQmrUTDwBAfzoQ-O5dArCPk_pljcRvtI3u7gvw6WB7",
         },
         .cli = .{
             .url = "https://baskingspot.dev/cli/v0.4.0.tar.gz",
