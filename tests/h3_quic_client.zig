@@ -1,7 +1,7 @@
 //! The HTTP/3 client and server drivers over real loopback connections.
 //!
-//! The positive run fetches a small body, a body at the server's fixed send
-//! budget, and two custom headers. It also proves that a body over the caller's
+//! The positive run fetches a small body, a body larger than the QUIC send
+//! ring, and two custom headers. It also proves that a body over the caller's
 //! buffer resets only that request. A short body with a normal FIN is an error
 //! too. The negative run closes the server after a partial response and then
 //! deinitializes the client.
@@ -30,6 +30,7 @@ const Client = http.h3.engine.quic_client.Client(limits);
 
 const small_body = "hello from the h3 client";
 const header_body = "two headers";
+const max_body_len = 4 * limits.stream_ring + 257;
 
 // A `quic-io` endpoint must not move.
 var server_endpoint: Server.Endpoint = undefined;
@@ -49,7 +50,7 @@ fn serverHandle(raw: *anyopaque, exchange: *Server.Exchange) anyerror!void {
     const path = exchange.request.path orelse return error.InvalidPath;
 
     if (std.mem.eql(u8, path, "/max")) {
-        var body: [Server.max_body_bytes]u8 = @splat('m');
+        var body: [max_body_len]u8 = @splat('m');
         try exchange.respond(.ok, "application/octet-stream", &body);
         return;
     }
@@ -184,10 +185,10 @@ test "the client engine collects bodies and preserves headers" {
     small_buffer[0] = 'X';
     try testing.expectEqualStrings(small_body, small.body);
 
-    var max_buffer: [Server.max_body_bytes]u8 = undefined;
+    var max_buffer: [max_body_len]u8 = undefined;
     var max = try fetch(&connection, "/max", &max_buffer);
     defer max.deinit();
-    const expected_max: [Server.max_body_bytes]u8 = @splat('m');
+    const expected_max: [max_body_len]u8 = @splat('m');
     try testing.expectEqualSlices(u8, &expected_max, max.body);
 
     var tiny_buffer: [4]u8 = undefined;

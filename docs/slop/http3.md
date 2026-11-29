@@ -306,12 +306,14 @@ the per-stream send buffer does not reclaim acknowledged space.
   found a real bug: `encoder_stream.apply` copied the referenced name over the
   parsed value when a caller used one buffer for both.
 - `tests/h3_quic.zig` runs the driver against a real loopback connection:
-  24 requests over a 16-stream table, one over `max_body_bytes`, one cancelled
-  by the client while the handler sleeps, a reserved stream type followed by a
-  control-stream-looking payload, and a 10 s watchdog. Removing `stream.close`
-  blocks the client's ninth `openStream` on stream credit; the watchdog closes
-  the connection and the test fails instead of hanging. Removing only the table
-  entry release fails before request 16.
+  24 requests over a 16-stream table, a 65,793-byte response through repeated
+  writes, and a slow reader that makes the sink return 0. A second request
+  completes while that response is blocked. A handler failure discards a
+  partial DATA frame before reset. The test also compares `respond` with the
+  streaming primitive byte for byte, cancels one request, and sends a reserved
+  stream type followed by a control-stream-looking payload. A 10 s watchdog bounds
+  the test. Removing `stream.close` blocks the client's ninth `openStream` on
+  stream credit. Removing only the table entry release fails before request 16.
 - The dev shell has `curl` 8.23 with ngtcp2 and nghttp3. On 2026-11-23
   `curl --http3` against `examples/http3_server.zig` returned `HTTP/3 200`, an
   18-byte body, and two requests reused one connection (`num_connects` 1 then

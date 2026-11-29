@@ -148,14 +148,25 @@ pub const Action = union(enum) {
 const Queued = union(enum) {
     write: struct {
         stream_id: u62,
-        start: usize,
-        len: usize,
+        /// Owned until `release` or `discardWrites`.
+        bytes: []u8,
+        /// Bytes already accepted by the transport after a defer.
+        sent: usize,
         fin: bool,
     },
     reset: struct { stream_id: u62, code: u64 },
     stop_sending: struct { stream_id: u62, code: u64 },
     close: u64,
 };
+
+fn queuedStreamId(action: Queued) ?u62 {
+    return switch (action) {
+        .write => |write| write.stream_id,
+        .reset => |reset| reset.stream_id,
+        .stop_sending => |stop| stop.stream_id,
+        .close => null,
+    };
+}
 
 const Kind = enum {
     request,
@@ -218,7 +229,6 @@ pub const Session = struct {
     qpack_scratch: []u8,
 
     event: ?Event,
-    out_bytes: std.ArrayList(u8),
     out_queued: std.ArrayList(Queued),
     out_pos: usize,
     blocked_streams: u32,
@@ -281,7 +291,6 @@ pub const Session = struct {
             .send_frame = send_frame,
             .qpack_scratch = qpack_scratch,
             .event = null,
-            .out_bytes = .empty,
             .out_queued = .empty,
             .out_pos = 0,
             .blocked_streams = 0,
@@ -299,7 +308,9 @@ pub const Session = struct {
             self.qpack_storage.deinit(allocator);
             if (self.encoder_storage) |*encoder_blob| encoder_blob.deinit(allocator);
             if (self.encoder_pending) |pending| allocator.free(pending);
-            self.out_bytes.deinit(allocator);
+            for (self.out_queued.items[self.out_pos..]) |action| {
+                if (action == .write) allocator.free(action.write.bytes);
+            }
             self.out_queued.deinit(allocator);
         }
 
@@ -340,7 +351,9 @@ pub const Session = struct {
         self.qpack_storage.deinit(allocator);
         if (self.encoder_storage) |*encoder_blob| encoder_blob.deinit(allocator);
         if (self.encoder_pending) |pending| allocator.free(pending);
-        self.out_bytes.deinit(allocator);
+        for (self.out_queued.items[self.out_pos..]) |action| {
+            if (action == .write) allocator.free(action.write.bytes);
+        }
         self.out_queued.deinit(allocator);
         allocator.free(self.field_headers);
         allocator.free(self.field_bytes);
@@ -359,6 +372,20 @@ pub const Session = struct {
         return self.out_pos < self.out_queued.items.len;
     }
 
+    pub fn hasPendingWrite(self: *const Session, stream_id: u62) bool {
+        for (self.out_queued.items[self.out_pos..]) |action| {
+            switch (action) {
+                .write => |write| if (write.stream_id == stream_id) return true,
+                else => {},
+            }
+        }
+        return false;
+    }
+
+    pub fn pendingActionCount(self: *const Session) usize {
+        return self.out_queued.items.len - self.out_pos;
+    }
+
     /// The next outbound action. The bytes of a write are valid until
     /// `release`. The caller must process actions in order.
     pub fn nextAction(self: *Session) ?Action {
@@ -366,7 +393,7 @@ pub const Session = struct {
         return switch (self.out_queued.items[self.out_pos]) {
             .write => |w| .{ .write = .{
                 .stream_id = w.stream_id,
-                .bytes = self.out_bytes.items[w.start..][0..w.len],
+                .bytes = w.bytes[w.sent..],
                 .fin = w.fin,
             } },
             .reset => |r| .{ .reset = .{ .stream_id = r.stream_id, .code = r.code } },
@@ -378,15 +405,45 @@ pub const Session = struct {
         };
     }
 
-    pub fn release(self: *Session, allocator: Allocator) void {
-        _ = allocator;
-        if (self.out_pos == self.out_queued.items.len) return;
-        self.out_pos += 1;
-        if (self.out_pos == self.out_queued.items.len) {
-            self.out_queued.clearRetainingCapacity();
-            self.out_bytes.clearRetainingCapacity();
-            self.out_pos = 0;
+    /// Move this stream's pending actions behind the other streams after the
+    /// transport accepted `offset` more bytes. Their relative order stays
+    /// intact, so DATA cannot move behind its own FIN.
+    pub fn deferWrite(self: *Session, offset: usize) void {
+        assert(self.out_pos < self.out_queued.items.len);
+        const stream_id = self.out_queued.items[self.out_pos].write.stream_id;
+        self.out_queued.items[self.out_pos].write.sent += offset;
+        assert(self.out_queued.items[self.out_pos].write.sent <=
+            self.out_queued.items[self.out_pos].write.bytes.len);
+
+        // Stable partition: other streams first, this stream's suffix last.
+        var destination = self.out_pos;
+        while (destination < self.out_queued.items.len) : (destination += 1) {
+            var source = destination;
+            while (source < self.out_queued.items.len) : (source += 1) {
+                if (queuedStreamId(self.out_queued.items[source]) != stream_id) break;
+            }
+            if (source == self.out_queued.items.len) break;
+            const action = self.out_queued.items[source];
+            var index = source;
+            while (index > destination) : (index -= 1) {
+                self.out_queued.items[index] = self.out_queued.items[index - 1];
+            }
+            self.out_queued.items[destination] = action;
         }
+    }
+
+    pub fn release(self: *Session, allocator: Allocator) void {
+        if (self.out_pos == self.out_queued.items.len) return;
+        const action = self.out_queued.items[self.out_pos];
+        if (action == .write) allocator.free(action.write.bytes);
+        self.out_pos += 1;
+        const remaining = self.out_queued.items.len - self.out_pos;
+        @memmove(
+            self.out_queued.items[0..remaining],
+            self.out_queued.items[self.out_pos..],
+        );
+        self.out_queued.shrinkRetainingCapacity(remaining);
+        self.out_pos = 0;
     }
 
     /// Feed bytes from one QUIC stream. Returns the prefix consumed. Zero
@@ -1050,6 +1107,33 @@ pub const Session = struct {
         if (end_stream) stream.local_closed = true;
     }
 
+    /// End the local response after its last DATA frame. The FIN belongs to
+    /// QUIC, so this queues no empty DATA frame.
+    pub fn submitEnd(self: *Session, allocator: Allocator, stream_id: u62) Error!void {
+        if (self.state == .closed) return error.ConnectionClosed;
+        const stream = self.streams.getPtr(stream_id) orelse return error.UnknownStream;
+        if (!stream.local_head or stream.local_closed) return error.InvalidHead;
+        try self.queueWrite(allocator, stream_id, "", true);
+        stream.local_closed = true;
+    }
+
+    /// Drop every pending write for a stream before it is reset. Other
+    /// actions keep their order. A transport that kept a partial-write offset
+    /// must reset that offset too.
+    pub fn discardWrites(self: *Session, allocator: Allocator, stream_id: u62) void {
+        var queue_len: usize = 0;
+        for (self.out_queued.items[self.out_pos..]) |action| {
+            if (action == .write and action.write.stream_id == stream_id) {
+                allocator.free(action.write.bytes);
+                continue;
+            }
+            self.out_queued.items[queue_len] = action;
+            queue_len += 1;
+        }
+        self.out_queued.shrinkRetainingCapacity(queue_len);
+        self.out_pos = 0;
+    }
+
     pub fn submitReset(
         self: *Session,
         allocator: Allocator,
@@ -1165,13 +1249,12 @@ pub const Session = struct {
         bytes: []const u8,
         fin: bool,
     ) Error!void {
-        const start = self.out_bytes.items.len;
-        try self.out_bytes.appendSlice(allocator, bytes);
-        errdefer self.out_bytes.shrinkRetainingCapacity(start);
+        const owned = try allocator.dupe(u8, bytes);
+        errdefer allocator.free(owned);
         try self.out_queued.append(allocator, .{ .write = .{
             .stream_id = stream_id,
-            .start = start,
-            .len = bytes.len,
+            .bytes = owned,
+            .sent = 0,
             .fin = fin,
         } });
     }
@@ -1677,6 +1760,119 @@ test "a response body and trailers reach the client" {
     const trailers = (try client.nextEvent(testing.allocator)).?.trailers;
     try testing.expectEqualStrings("x-done", trailers.headers.items[0].name);
     try testing.expect(trailers.end_stream);
+}
+
+test "submitEnd sends a FIN without an empty DATA frame" {
+    var client = try Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = 2,
+        .decoder_stream = 6,
+    });
+    defer client.deinit(testing.allocator);
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+    try initSettings(testing.allocator, &client, &server);
+    try initSettings(testing.allocator, &server, &client);
+
+    try client.submitRequest(testing.allocator, 0, &.{
+        .{ .name = ":method", .value = "GET" },
+        .{ .name = ":scheme", .value = "https" },
+        .{ .name = ":authority", .value = "example.com" },
+        .{ .name = ":path", .value = "/" },
+    }, true);
+    try pumpOne(testing.allocator, &client, &server);
+    _ = try server.nextEvent(testing.allocator);
+    try server.submitResponse(testing.allocator, 0, &.{
+        .{ .name = ":status", .value = "200" },
+    }, false);
+    try pumpOne(testing.allocator, &server, &client);
+    _ = try client.nextEvent(testing.allocator);
+
+    try server.submitEnd(testing.allocator, 0);
+    const action = server.nextAction().?;
+    try testing.expectEqual(@as(usize, 0), action.write.bytes.len);
+    try testing.expect(action.write.fin);
+    server.release(testing.allocator);
+    try testing.expect(server.nextAction() == null);
+}
+
+test "a deferred write resumes at its offset and discard is selective" {
+    var client = try Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = 2,
+        .decoder_stream = 6,
+    });
+    defer client.deinit(testing.allocator);
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+    try initSettings(testing.allocator, &client, &server);
+    try initSettings(testing.allocator, &server, &client);
+
+    const fields = [_]Header{
+        .{ .name = ":method", .value = "GET" },
+        .{ .name = ":scheme", .value = "https" },
+        .{ .name = ":authority", .value = "example.com" },
+        .{ .name = ":path", .value = "/" },
+    };
+    try client.submitRequest(testing.allocator, 0, &fields, false);
+    try client.submitData(testing.allocator, 0, "abc", false);
+    try client.submitRequest(testing.allocator, 4, &fields, false);
+    const first = client.nextAction().?.write;
+
+    client.deferWrite(2);
+    try testing.expectEqual(@as(u62, 4), client.nextAction().?.write.stream_id);
+    client.release(testing.allocator);
+    try testing.expectEqualSlices(u8, first.bytes[2..], client.nextAction().?.write.bytes);
+    client.release(testing.allocator);
+    const data_action = client.nextAction().?.write;
+    try testing.expectEqualStrings("abc", data_action.bytes[data_action.bytes.len - 3 ..]);
+    client.release(testing.allocator);
+    try testing.expect(client.nextAction() == null);
+
+    try client.submitRequest(testing.allocator, 8, &fields, false);
+    try client.submitData(testing.allocator, 8, "drop", false);
+    try client.submitRequest(testing.allocator, 12, &fields, false);
+    client.discardWrites(testing.allocator, 8);
+    try testing.expectEqual(@as(u62, 12), client.nextAction().?.write.stream_id);
+    client.release(testing.allocator);
+    try testing.expect(client.nextAction() == null);
+
+    try client.submitRequest(testing.allocator, 16, &fields, false);
+    try client.submitData(testing.allocator, 16, "AAAA", false);
+    try client.submitRequest(testing.allocator, 20, &fields, false);
+    try client.submitData(testing.allocator, 20, "BBBB", false);
+    try client.submitRequest(testing.allocator, 24, &fields, false);
+    try client.submitData(testing.allocator, 24, "CCCC", false);
+    client.deferWrite(0);
+    client.discardWrites(testing.allocator, 24);
+    for (0..2) |_| {
+        try testing.expectEqual(@as(u62, 20), client.nextAction().?.write.stream_id);
+        client.release(testing.allocator);
+    }
+    try testing.expectEqual(@as(usize, 2), client.pendingActionCount());
+    for (0..10) |index| {
+        const id: u62 = @intCast(28 + 4 * index);
+        try client.submitRequest(testing.allocator, id, &fields, false);
+        client.deferWrite(0);
+        try testing.expectEqual(id, client.nextAction().?.write.stream_id);
+        client.release(testing.allocator);
+        try testing.expectEqual(@as(usize, 2), client.pendingActionCount());
+    }
+    try testing.expectEqual(@as(u62, 16), client.nextAction().?.write.stream_id);
+    client.release(testing.allocator);
+    const preserved = client.nextAction().?.write;
+    try testing.expectEqual(@as(u62, 16), preserved.stream_id);
+    try testing.expectEqualStrings("AAAA", preserved.bytes[preserved.bytes.len - 4 ..]);
+    client.release(testing.allocator);
+    try testing.expect(client.nextAction() == null);
 }
 
 test "an unknown unidirectional stream is discarded" {
