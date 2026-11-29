@@ -142,6 +142,29 @@ conformance-run-tls-readiness *ARGS:
     fi
     h2spec -t -k -h 127.0.0.1 -p 8443 {{ ARGS }}
 
+[doc("Build h3spec from Hackage into .zig-cache/h3spec; nixpkgs cannot build it because its quic dependency's version bounds do not match the package set. Not in CI; needs the network")]
+[group("test")]
+h3spec-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rev=$(nix eval --raw --impure --expr '(builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.nixpkgs.locked.rev')
+    mkdir -p .zig-cache/h3spec
+    nix-shell -I "nixpkgs=https://github.com/NixOS/nixpkgs/archive/$rev.tar.gz" \
+        -p haskell.compiler.ghc98 cabal-install zlib openssl pkg-config \
+        --run "cabal install h3spec --installdir=$PWD/.zig-cache/h3spec/bin --overwrite-policy=always"
+
+[doc("Run h3spec against the HTTP/3 example on 127.0.0.1:8443 (start `just example-h3` first). Pass a case description to run one case, e.g. `just h3spec \"a control stream is closed\"`; extra args go to h3spec. Build it once with `just h3spec-build`; it is not in the dev shell")]
+[group("test")]
+h3spec match="" *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="{{ justfile_directory() }}/.zig-cache/h3spec/bin:$PATH"
+    args=(-n 127.0.0.1 8443 {{ ARGS }})
+    if [ -n "{{ match }}" ]; then
+        args+=(-m "{{ match }}")
+    fi
+    h3spec "${args[@]}"
+
 [doc("Run h2load against the example on 127.0.0.1:8081 (start `just example-h2` first)")]
 [group("test")]
 load *ARGS:
