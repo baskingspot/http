@@ -99,12 +99,22 @@ The decoder is complete. A peer may use the dynamic table, so the decoder parses
 encoder instructions, resolves absolute, relative, and post-base indices, and
 holds a field section until its required insertions arrive.
 
-The encoder is static-only. It emits indexed and literal representations
-from the 99-entry static table and never sends an encoder instruction.
-RFC 9204 §4.2 lets an endpoint skip the encoder stream when the encoder does not
-use the dynamic table, so a static-only encoder opens no encoder stream and
-cannot block. The dynamic encoder needs per-stream reference tracking to evict
-safely. It comes after an end-to-end session works.
+The encoder has two modes. The static-only mode emits indexed and literal
+representations from the 99-entry static table and never sends an encoder
+instruction. RFC 9204 §4.2 lets an endpoint skip the encoder stream when the
+encoder does not use the dynamic table, so that mode opens no encoder stream
+and cannot block.
+
+The dynamic mode references an entry only after the peer's decoder stream
+acknowledges its insertion, the Known Received Count. A section therefore
+never waits on the encoder stream. The encoder sends Set Dynamic Table
+Capacity and the insert instructions, and it protects every unacknowledged
+entry from eviction: an insert that would drop one is skipped, and the field
+stays literal. It also refuses to reference an entry more than `MaxEntries`
+inserts behind the insertion point, where the modulo Required Insert Count
+would reconstruct to a different value. Per-section reference tracking, which
+allows evicting acknowledged entries and referencing entries still in flight,
+is the next step.
 
 Shared primitives:
 

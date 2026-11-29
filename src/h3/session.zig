@@ -41,7 +41,8 @@ pub const Options = struct {
     role: Role,
     /// The caller opened this unidirectional stream and gives it to the session.
     control_stream: u62,
-    /// The static-only encoder needs no encoder stream.
+    /// A local unidirectional stream for QPACK encoder instructions. When set,
+    /// the session uses the dynamic table once the peer's SETTINGS allow it.
     encoder_stream: ?u62 = null,
     /// Required when `qpack_max_table_capacity` is not zero.
     decoder_stream: ?u62 = null,
@@ -200,6 +201,8 @@ pub const Session = struct {
     qpack_storage: qpack.TableStorage,
     decoder: qpack.Decoder,
     encoder: qpack.Encoder,
+    encoder_storage: ?qpack.TableStorage,
+    encoder_pending: ?[]u8,
     control_state: control.Control,
     peer_control: ?u62,
     peer_encoder: ?u62,
@@ -263,6 +266,8 @@ pub const Session = struct {
             .qpack_storage = storage,
             .decoder = qpack.Decoder.init(storage),
             .encoder = qpack.Encoder.init(),
+            .encoder_storage = null,
+            .encoder_pending = null,
             .control_state = control.Control.init(options.role),
             .peer_control = null,
             .peer_encoder = null,
@@ -292,8 +297,23 @@ pub const Session = struct {
             }
             self.streams.deinit(allocator);
             self.qpack_storage.deinit(allocator);
+            if (self.encoder_storage) |*encoder_blob| encoder_blob.deinit(allocator);
+            if (self.encoder_pending) |pending| allocator.free(pending);
             self.out_bytes.deinit(allocator);
             self.out_queued.deinit(allocator);
+        }
+
+        if (options.encoder_stream != null) {
+            const encoder_storage = qpack.TableStorage.init(
+                allocator,
+                options.qpack_max_table_capacity,
+            ) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.InvalidOptions,
+            };
+            self.encoder_storage = encoder_storage;
+            self.encoder_pending = try allocator.alloc(u8, options.max_in_header_block);
+            self.encoder = qpack.Encoder.initDynamic(encoder_storage, self.encoder_pending.?);
         }
 
         try self.addLocal(allocator, options.control_stream, .control);
@@ -318,6 +338,8 @@ pub const Session = struct {
         }
         self.streams.deinit(allocator);
         self.qpack_storage.deinit(allocator);
+        if (self.encoder_storage) |*encoder_blob| encoder_blob.deinit(allocator);
+        if (self.encoder_pending) |pending| allocator.free(pending);
         self.out_bytes.deinit(allocator);
         self.out_queued.deinit(allocator);
         allocator.free(self.field_headers);
@@ -482,11 +504,7 @@ pub const Session = struct {
             .request => try self.processFrames(allocator, stream, &cursor, fin),
             .control => try self.processFrames(allocator, stream, &cursor, fin),
             .encoder => try self.processEncoder(allocator, stream, &cursor),
-            .decoder => {
-                // The encoder is static-only: decoder instructions have no
-                // state to change. Consume them.
-                try self.processDecoder(&cursor);
-            },
+            .decoder => try self.processDecoder(allocator, stream, &cursor),
             .push, .unknown => return cursor.pos,
         }
 
@@ -626,6 +644,10 @@ pub const Session = struct {
         if (event) |e| switch (e) {
             .settings => |values| {
                 self.peer_settings = values;
+                self.configureEncoder(allocator) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return self.fail(allocator, .internal_error),
+                };
                 self.event = .{ .settings = values };
             },
             .goaway => |id| {
@@ -812,6 +834,14 @@ pub const Session = struct {
             ) catch {
                 return self.fail(allocator, .qpack_encoder_stream_error);
             };
+            switch (instruction) {
+                .set_capacity => {},
+                // The peer's encoder may reference an entry only after this
+                // increment reaches it (RFC 9204 §4.4.3).
+                .insert_name_ref, .insert_literal, .duplicate => {
+                    try self.queueDecoderIncrement(allocator, 1);
+                },
+            }
         }
         const rest = at.rest();
         if (rest.len != 0) {
@@ -820,9 +850,73 @@ pub const Session = struct {
         stream.assembly_len = rest.len;
     }
 
-    fn processDecoder(self: *Session, cursor: *Cursor) Error!void {
-        _ = self;
-        _ = cursor;
+    /// Configure the encoder from the peer's SETTINGS: the advertised maximum
+    /// is the peer's limit on our table, and our local setting is the memory
+    /// budget. The Set Dynamic Table Capacity instruction goes out at once so
+    /// the table can grow before the first response.
+    fn configureEncoder(self: *Session, allocator: Allocator) Error!void {
+        const storage = if (self.encoder_storage) |*s| s else return;
+        if (self.options.encoder_stream == null) return;
+
+        const peer_max = self.peer_settings.qpack_max_table_capacity;
+        self.encoder.setMaxTableCapacity(peer_max);
+
+        const capacity: usize = @intCast(@min(
+            peer_max,
+            @as(u62, @intCast(storage.max_size)),
+        ));
+        if (capacity == 0) return;
+        self.encoder.setCapacity(capacity) catch return error.InvalidOptions;
+        try self.flushEncoder(allocator);
+    }
+
+    /// Move the encoder's pending instructions onto the encoder stream.
+    fn flushEncoder(self: *Session, allocator: Allocator) Error!void {
+        const instructions = self.encoder.pendingInstructions();
+        if (instructions.len == 0) return;
+        const id = self.options.encoder_stream orelse return error.InvalidOptions;
+        try self.queueWrite(allocator, id, instructions, false);
+        self.encoder.clearPending();
+    }
+
+    fn processDecoder(
+        self: *Session,
+        allocator: Allocator,
+        stream: *Stream,
+        cursor: *Cursor,
+    ) Error!void {
+        // Buffer the bytes so an instruction split across reads parses once.
+        if (cursor.remaining() != 0) {
+            try self.appendAssembly(allocator, stream, cursor.rest());
+            _ = cursor.skip(cursor.remaining());
+        }
+
+        var at = Cursor.init(stream.assembly[0..stream.assembly_len]);
+        while (!at.atEnd()) {
+            const before = at;
+            const instruction = decoder_stream.parse(&at) catch |err| switch (err) {
+                error.Truncated => {
+                    at = before;
+                    break;
+                },
+                else => return self.fail(allocator, .qpack_decoder_stream_error),
+            };
+            switch (instruction) {
+                .insert_count_increment => |increment| {
+                    self.encoder.acknowledge(increment) catch {
+                        return self.fail(allocator, .qpack_decoder_stream_error);
+                    };
+                },
+                // This encoder keeps no per-section references yet, so an
+                // acknowledgment or cancellation has nothing to release.
+                .section_ack, .stream_cancel => {},
+            }
+        }
+        const rest = at.rest();
+        if (rest.len != 0) {
+            @memmove(stream.assembly[0..rest.len], rest);
+        }
+        stream.assembly_len = rest.len;
     }
 
     /// Tell the session the peer reset a stream (QUIC RESET_STREAM).
@@ -995,6 +1089,7 @@ pub const Session = struct {
         const framed = frame.write(self.send_frame, .headers, block) catch
             return error.HeaderBlockTooLarge;
         try self.queueWrite(allocator, stream_id, framed, end_stream);
+        try self.flushEncoder(allocator);
 
         const entry = try self.streams.getOrPut(allocator, stream_id);
         if (!entry.found_existing) {
@@ -1035,6 +1130,20 @@ pub const Session = struct {
         const framed = frame.write(self.send_frame, .settings, settings_payload) catch
             return error.InvalidOptions;
         try self.queueWrite(allocator, self.options.control_stream, framed, false);
+    }
+
+    fn queueDecoderIncrement(
+        self: *Session,
+        allocator: Allocator,
+        count: u62,
+    ) Error!void {
+        const id = self.options.decoder_stream orelse return error.MissingDecoderStream;
+        var buf: [8]u8 = undefined;
+        const instruction = decoder_stream.write(
+            &buf,
+            .{ .insert_count_increment = count },
+        ) catch return error.MessageTooLarge;
+        try self.queueWrite(allocator, id, instruction, false);
     }
 
     fn queueAck(self: *Session, allocator: Allocator, stream_id: u62) Error!void {
@@ -1575,4 +1684,66 @@ test "a server GOAWAY must name a client bidirectional stream" {
 
     const event = (try client.nextEvent(testing.allocator)).?;
     try testing.expectEqual(error_code.Code.id_error, event.connection_error.code);
+}
+
+/// Drain every queued write from `from` into `to`, consuming each event so the
+/// receiver accepts the next write. Returns the last event, if any.
+fn pumpAll(allocator: Allocator, from: *Session, to: *Session) !?Event {
+    var last: ?Event = null;
+    while (from.nextAction()) |action| {
+        const write = action.write;
+        const consumed = to.receive(allocator, write.stream_id, write.bytes, write.fin);
+        try testing.expectEqual(write.bytes.len, consumed);
+        from.release(allocator);
+        while (try to.nextEvent(allocator)) |event| last = event;
+    }
+    return last;
+}
+
+test "the encoder stream carries inserts and the decoder stream acknowledges them" {
+    var client = try Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = 2,
+        .encoder_stream = 6,
+        .decoder_stream = 10,
+        .qpack_max_table_capacity = 220,
+    });
+    defer client.deinit(testing.allocator);
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .encoder_stream = 7,
+        .decoder_stream = 11,
+        .qpack_max_table_capacity = 220,
+    });
+    defer server.deinit(testing.allocator);
+
+    _ = try pumpAll(testing.allocator, &client, &server);
+    _ = try pumpAll(testing.allocator, &server, &client);
+
+    // Both encoders took the peer's 220-byte capacity.
+    try testing.expectEqual(@as(usize, 220), client.encoder.table.?.capacity);
+    try testing.expectEqual(@as(usize, 220), server.encoder.table.?.capacity);
+
+    const request_fields: []const Header = &.{
+        .{ .name = ":method", .value = "GET" },
+        .{ .name = ":scheme", .value = "https" },
+        .{ .name = ":authority", .value = "example.com" },
+        .{ .name = ":path", .value = "/" },
+        .{ .name = "x-custom", .value = "value" },
+    };
+    try client.submitRequest(testing.allocator, 0, request_fields, true);
+    const first = (try pumpAll(testing.allocator, &client, &server)).?.request;
+    try testing.expectEqualStrings("value", first.head.headers.get("x-custom").?);
+
+    // The server applied the insert and sent the increment, so the entry is
+    // now in the client's Known Received Count.
+    _ = try pumpAll(testing.allocator, &server, &client);
+    try testing.expectEqual(@as(u64, 2), client.encoder.known_received_count);
+
+    try client.submitRequest(testing.allocator, 4, request_fields, true);
+    const second = (try pumpAll(testing.allocator, &client, &server)).?.request;
+    try testing.expectEqualStrings("value", second.head.headers.get("x-custom").?);
+    try testing.expect(!client.isClosed());
+    try testing.expect(!server.isClosed());
 }
