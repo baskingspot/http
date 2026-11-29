@@ -715,7 +715,7 @@ pub const Session = struct {
 
         // The peer's FIN means no more bytes. A frame that ends short is a
         // frame error, not something to wait for.
-        if (stream.deferred_len != 0 or stream.reader.header != null) {
+        if (stream.deferred_fin and (stream.deferred_len != 0 or stream.reader.header != null)) {
             return self.fail(allocator, .frame_error);
         }
 
@@ -1948,6 +1948,48 @@ const blocked_block = [_]u8{
 const blocked_encoder = [_]u8{
     0x02, 0x3f, 0xbd, 0x01, 0xc1, 0x08, '/', 'b', 'l', 'o', 'c', 'k', 'e', 'd',
 };
+
+test "a frame split behind a held section is not a truncation" {
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+
+    // A blocked head, then the first byte of a DATA frame's header: the read
+    // ends inside the header, and no FIN follows.
+    var bytes: [128]u8 = undefined;
+    const framed = try frame.write(&bytes, .headers, &blocked_block);
+    const data = try frame.write(bytes[framed.len..], .data, "body");
+    const total = framed.len + data.len;
+    const cut = framed.len + 1;
+    try testing.expectEqual(cut, server.receive(testing.allocator, 0, bytes[0..cut], false));
+    try testing.expect(server.awaitingSection(0));
+
+    // The insert arrives and the head decodes. The DATA frame is still
+    // incomplete, and no FIN has come: that is a frame to wait for, not a
+    // truncation.
+    try testing.expectEqual(
+        blocked_encoder.len,
+        server.receive(testing.allocator, 10, &blocked_encoder, false),
+    );
+    const request = (try server.nextEvent(testing.allocator)).?.request;
+    try testing.expectEqualStrings("/blocked", request.head.path.?);
+
+    // The next event drains the deferred bytes: a partial header with no FIN
+    // has to wait, not fail the connection.
+    try testing.expect((try server.nextEvent(testing.allocator)) == null);
+    try testing.expect(!server.isClosed());
+
+    // The rest of the frame arrives and the body comes out.
+    try testing.expectEqual(
+        total - cut,
+        server.receive(testing.allocator, 0, bytes[cut..total], false),
+    );
+    const body = (try server.nextEvent(testing.allocator)).?.data;
+    try testing.expectEqualStrings("body", body.bytes);
+}
 
 test "frames behind a held field section wait for it" {
     var server = try Session.init(testing.allocator, .{
