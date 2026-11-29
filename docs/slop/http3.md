@@ -99,12 +99,22 @@ The decoder is complete. A peer may use the dynamic table, so the decoder parses
 encoder instructions, resolves absolute, relative, and post-base indices, and
 holds a field section until its required insertions arrive.
 
-The encoder is static-only. It emits indexed and literal representations
-from the 99-entry static table and never sends an encoder instruction.
-RFC 9204 §4.2 lets an endpoint skip the encoder stream when the encoder does not
-use the dynamic table, so a static-only encoder opens no encoder stream and
-cannot block. The dynamic encoder needs per-stream reference tracking to evict
-safely. It comes after an end-to-end session works.
+The encoder has two modes. The static-only mode emits indexed and literal
+representations from the 99-entry static table and never sends an encoder
+instruction. RFC 9204 §4.2 lets an endpoint skip the encoder stream when the
+encoder does not use the dynamic table, so that mode opens no encoder stream
+and cannot block.
+
+The dynamic mode references an entry only after the peer's decoder stream
+acknowledges its insertion, the Known Received Count. A section therefore
+never waits on the encoder stream. The encoder sends Set Dynamic Table
+Capacity and the insert instructions, and it protects every unacknowledged
+entry from eviction: an insert that would drop one is skipped, and the field
+stays literal. It also refuses to reference an entry more than `MaxEntries`
+inserts behind the insertion point, where the modulo Required Insert Count
+would reconstruct to a different value. Per-section reference tracking, which
+allows evicting acknowledged entries and referencing entries still in flight,
+is the next step.
 
 Shared primitives:
 
@@ -269,10 +279,17 @@ them.
 | 8 | `h3.Session` | in-memory client and server sessions exchange a request, a response, trailers, a reset, and GOAWAY |
 | 9 | `h3.engine.quic` driver and example | `curl --http3` gets 200 on loopback; the driver imports no tls type and makes no crypto call |
 | 10 | dynamic QPACK encoder | blocked encoder tests and interop pass |
+| 11 | QPACK interop fixture | `tests/qpack-interop.txtar` reads back through our decoder and regenerates offline |
+| 12 | h3spec | every case runs against `examples/http3_server.zig`, and the failures are our bug or a cut feature, named |
+| 13 | `h3.head` fuzz target | the target runs under `just fuzz` and fails when the bounds check is removed |
+| 14 | streaming responses | a body larger than `stream_ring` arrives byte for byte, and a slow reader applies backpressure |
+| 15 | client engine `h3.engine.quic.Client`, and connection reuse above `quic-io` | the loopback test fetches from the server engine, including a body at `max_body_bytes`; a pool accepts N connections, which needs an endpoint per connection or a multi-connection endpoint in `quic` |
 
 Steps 1 through 9 are done as of 2026-11-23. Steps 2 and 3 were independent
 after step 1. Step 8 needs 2, 4, 5, 6, and 7. Step 9 needs 8 and quic#5's
-`Stream.id`, and makes `quic` a dependency of `http` itself.
+`Stream.id`, and makes `quic` a dependency of `http` itself. Steps 10 through 15
+are tracked in `baskingspot/http#32`; step 14 needs a `quic` change first, because
+the per-stream send buffer does not reclaim acknowledged space.
 
 ## Testing
 
