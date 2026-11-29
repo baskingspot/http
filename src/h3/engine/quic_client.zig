@@ -13,6 +13,8 @@
 //! Informational responses are not supported: `h3.Session` emits
 //! `error.StreamError` for a final head after a 1xx head. Size the transport
 //! for seven protocol streams plus the peer-credit reserve in `quic-io`.
+//! A stalled peer currently needs caller cancellation: `quic-io` can keep its
+//! idle timer alive with ACK-only packets.
 
 const std = @import("std");
 const Io = std.Io;
