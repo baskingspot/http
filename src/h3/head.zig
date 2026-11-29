@@ -590,6 +590,16 @@ test "fuzz request heads against a bounded model" {
                 .{ .name = ":path", .value = "/index.html" },
                 .{ .name = "user-agent", .value = "test/1.0" },
             }),
+            // An otherwise valid request carrying `:status`. A request has no
+            // `:status`, so the parser must reject it; a parser that accepts it
+            // must fail the success assertions rather than pass quietly.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = ":status", .value = "200" },
+                .{ .name = ":path", .value = "/" },
+            }),
             seedBytes(&.{
                 .{ .name = ":method", .value = "GET" },
                 .{ .name = ":scheme", .value = "https" },
