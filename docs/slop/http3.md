@@ -315,11 +315,32 @@ the per-stream send buffer does not reclaim acknowledged space.
 - The dev shell has `curl` 8.23 with ngtcp2 and nghttp3. On 2026-11-23
   `curl --http3` against `examples/http3_server.zig` returned `HTTP/3 200`, an
   18-byte body, and two requests reused one connection (`num_connects` 1 then
-  0). The example accepts one connection per endpoint; `quic-io`'s endpoint
-  holds one connection's storage, so a server needs a fresh endpoint for the
-  next connection.
-- `h3spec` is not installed. It tests a QUIC server and needs step 9. Add it to
-  the dev shell then, or run it from a container.
+  0). `quic-io`'s endpoint holds one connection's storage and owns its socket,
+  so the example builds an endpoint per connection in a loop. The socket is
+  closed between connections: a datagram that arrives in the gap is dropped and
+  the peer retransmits. Keeping one socket and demultiplexing several
+  connections belongs in `quic`, not above it.
+- `h3spec` 0.1.15 is not in the dev shell. nixpkgs carries it (as
+  `haskellPackages.h3spec`) but cannot build it: its `quic` dependency's
+  version bounds do not match any GHC package set, so the attribute is marked
+  broken and the build fails on missing `crypton`/`tls` versions. `just
+  h3spec-build` compiles it from Hackage with GHC 9.8 into
+  `.zig-cache/h3spec`; `just h3spec` runs it against a started
+  `just example-h3`. It is not in CI, because both steps need the network.
+- On 2026-11-28 the suite ran 86 cases one at a time, each against a fresh
+  server: 56 pass, 29 fail, 1 pending. The pending case is h3spec's own skip,
+  "0-RTT is not possible", for CRYPTO in 0-RTT. A single run against one
+  server is not a usable tally: a case that fails by timeout leaves its
+  connection open, the example serves one connection at a time, and the next
+  cases wait for the idle timeout, so the failure set changes with h3spec's
+  seed. In that mode the two cases that need a fourth unidirectional stream
+  are marked pending instead ("no unidirectional stream beyond the three a
+  client needs"). The 29 failures: 16 in `quic` and its TLS path, 10 where
+  a malformed-request reset carries application code 0 instead of
+  H3_MESSAGE_ERROR (the engine drops `reset.code`; `quic-io` has no reset
+  with a code), two where an unknown frame on the control stream is buffered
+  instead of ignored, and one where the peer's decoder stream is ignored.
+  Issues carry the case names.
 - Every parser with a loop gets a fuzz target, seeded from the RFC vectors and
   the interop fixture.
 

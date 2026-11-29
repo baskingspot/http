@@ -176,12 +176,16 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                 stream.close(self.io);
             }
 
+            /// Close this connection once. A second caller changes nothing:
+            /// the transport may already have closed it, and closing again
+            /// cancels the task group the accept loop is waiting on.
             fn fail(self: *State, code: error_code.Code) void {
+                if (self.failed.swap(true, .monotonic)) return;
                 self.connection.closeWith(self.io, @backingInt(code));
-                self.failed.store(true, .monotonic);
             }
 
             fn drain(self: *State) void {
+                if (self.failed.load(.monotonic)) return;
                 while (self.session.nextAction()) |action| {
                     switch (action) {
                         .write => |write| {
@@ -207,7 +211,12 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                                         else => {},
                                     };
                                 },
-                                else => return self.fail(.internal_error),
+                                // Every other write error is a connection
+                                // failure: the transport already closed it.
+                                else => {
+                                    self.failed.store(true, .monotonic);
+                                    return;
+                                },
                             };
                         },
                         .reset => |reset| {
@@ -229,8 +238,8 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                             }
                         },
                         .close => |code| {
+                            if (self.failed.swap(true, .monotonic)) return;
                             self.connection.closeWith(self.io, code);
-                            self.failed.store(true, .monotonic);
                         },
                     }
                     self.session.release(self.allocator);
@@ -368,6 +377,10 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                 };
             }
 
+            // The connection is gone. Nothing a task does from here may
+            // close it again: that would cancel the group this thread is
+            // waiting on.
+            state.failed.store(true, .monotonic);
             state.group.await(io) catch |err| switch (err) {
                 error.Canceled => {},
             };
@@ -379,7 +392,7 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
         fn streamTask(state: *State, stream: quic_io.Stream) Io.Cancelable!void {
             defer state.finish(stream);
             streamLoop(state, stream) catch |err| switch (err) {
-                error.ConnectionClosed, error.StreamClosed, error.StreamReset => {},
+                error.ConnectionClosed, error.StreamClosed => {},
                 else => state.fail(.internal_error),
             };
         }
@@ -402,7 +415,14 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                         return;
                     },
                     error.ConnectionClosed, error.StreamClosed => return,
-                    else => return err,
+                    // Every other read error is a connection failure that
+                    // already closed the transport, and it carries that
+                    // failure. Failing here would close a closed connection
+                    // from a task group the accept loop is waiting on.
+                    else => {
+                        state.failed.store(true, .monotonic);
+                        return;
+                    },
                 };
 
                 if (n == 0) {

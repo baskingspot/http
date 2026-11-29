@@ -158,6 +158,12 @@ All notable changes to http are recorded here. The format follows
 
 ### Fixed
 
+- An HTTP/3 request stream that read after the transport closed the connection
+  no longer aborts the server. The engine took the stored transport failure for
+  a new one, closed the connection a second time, and cancelled the task group
+  the accept loop was waiting on, which trips an assertion in `std.Io`. The
+  stream now unwinds and the accept loop ends the connection once.
+
 - The h1 readiness engines enforce `Limits.write_timeout` for streams. Source
   expiry reports `error.StreamIdleTimeout`, closes the source once, and releases
   its slot. Activity on another connection no longer forces an early source
