@@ -308,10 +308,12 @@ the per-stream send buffer does not reclaim acknowledged space.
 - `tests/h3_quic.zig` runs the driver against a real loopback connection:
   24 requests over a 16-stream table, a 65,793-byte response through repeated
   writes, and a slow reader that makes the sink return 0. A second request
-  completes while that response is blocked. A handler failure discards a
-  partial DATA frame before reset. The test also compares `respond` with the
-  streaming primitive byte for byte, cancels one request, and sends a reserved
-  stream type followed by a control-stream-looking payload. A 10 s watchdog bounds
+  completes while that response is blocked. Responses at the ring boundary and
+  one byte past it end without reset. An aborted POST stops request-byte
+  delivery, and a handler that returns without `end` resets its partial
+  response. The test also compares `respond` with the streaming primitive byte
+  for byte, cancels one request, and sends a reserved stream type followed by a
+  control-stream-looking payload. A 10 s watchdog bounds
   the test. Removing `stream.close` blocks the client's ninth `openStream` on
   stream credit. Removing only the table entry release fails before request 16.
 - The dev shell has `curl` 8.23 with ngtcp2 and nghttp3. On 2026-11-23

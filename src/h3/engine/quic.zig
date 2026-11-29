@@ -83,6 +83,8 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
 
             /// Drain the response and end it with a QUIC FIN. After `end`
             /// returns, the stream task can release its session state safely.
+            /// A handler that returns without calling `end` resets the stream
+            /// and discards its partial output.
             pub fn end(self: *ResponseSink) !void {
                 if (self.ended) return;
                 try self.state.session.submitEnd(self.state.allocator, self.stream_id);
@@ -327,8 +329,18 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
             fn waitForProgress(self: *State, stream_id: u62) !void {
                 const stream = self.find(stream_id) orelse return error.StreamClosed;
                 self.mutex.unlock(self.io);
-                defer self.mutex.lockUncancelable(self.io);
-                try stream.waitWrite(self.io);
+                const result = stream.waitWrite(self.io);
+                self.mutex.lockUncancelable(self.io);
+                if (result) {
+                    return;
+                } else |err| {
+                    // Another task may have drained our FIN while the session
+                    // lock was released. That is completion.
+                    if (err == error.StreamClosed and !self.session.hasPendingWrite(stream_id)) {
+                        return;
+                    }
+                    return err;
+                }
             }
 
             fn drain(self: *State, target: ?u62) Drain {
@@ -437,6 +449,20 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                                     else => {},
                                 };
                             };
+                            if (!self.session.isLocalClosed(request.stream_id)) {
+                                // Returning without `end` is not a response.
+                                // Discard its partial output before resetting.
+                                self.session.discardWrites(self.allocator, request.stream_id);
+                                self.write_offset = 0;
+                                self.session.submitReset(
+                                    self.allocator,
+                                    request.stream_id,
+                                    @backingInt(error_code.Code.internal_error),
+                                ) catch |err| switch (err) {
+                                    error.ConnectionClosed, error.UnknownStream => {},
+                                    else => {},
+                                };
+                            }
                         },
                         .discard_stream => |id| {
                             if (self.find(id)) |stream| {
@@ -612,7 +638,7 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                         offset += consumed;
                         try state.events();
                         if (state.failed.load(.monotonic)) return;
-                        if (!state.session.containsStream(id)) return;
+                        if (!state.session.acceptsReceive(id)) return;
                         if (consumed == 0) break;
                     }
                     if (offset < len) return error.MessageTooLarge;
@@ -637,7 +663,7 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                         offset += consumed;
                         try state.events();
                         if (state.failed.load(.monotonic)) return;
-                        if (!state.session.containsStream(id)) return;
+                        if (!state.session.acceptsReceive(id)) return;
                         if (consumed == 0) break;
                     }
                 }

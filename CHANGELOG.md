@@ -31,8 +31,10 @@ All notable changes to http are recorded here. The format follows
 - `Exchange.respondStream` starts a streaming HTTP/3 response and returns a
   `ResponseSink`. `write` accepts one bounded DATA frame or returns 0 under
   backpressure, `writeAll` waits and retries, and `end` drains the response and
-  sends FIN. `respond` composes these primitives and no longer has a body-size
-  cap. `h3.Session.submitEnd` queues the FIN without an empty DATA frame.
+  sends FIN. A handler that returns without `end` resets the stream and
+  discards queued output. `respond` composes these primitives and no longer
+  has a body-size cap. `h3.Session.submitEnd` queues the FIN without an empty
+  DATA frame.
   `h3.Session.discardWrites` drops an aborted response without draining it.
   `h3.Session.deferWrite` rotates a blocked write so other streams can drain.
 - `h3.Session.forgetStream` releases a finished request stream; a connection

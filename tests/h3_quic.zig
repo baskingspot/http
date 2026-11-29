@@ -42,6 +42,12 @@ const large_body: [4 * limits.stream_ring + 257]u8 = bytes: {
     for (&bytes, 0..) |*byte, index| byte.* = @truncate(index % 251);
     break :bytes bytes;
 };
+const boundary_body: [limits.stream_ring + 1]u8 = bytes: {
+    var bytes: [limits.stream_ring + 1]u8 = undefined;
+    @setEvalBranchQuota(4 * bytes.len);
+    for (&bytes, 0..) |*byte, index| byte.* = @truncate(index % 251);
+    break :bytes bytes;
+};
 
 // A `quic-io` endpoint must not move.
 var server_endpoint: Engine.Endpoint = undefined;
@@ -102,6 +108,21 @@ fn serverHandle(raw: *anyopaque, exchange: *Engine.Exchange) anyerror!void {
         const count = try sink.write(&large_body);
         try testing.expect(count > 0);
         return error.HalfWritten;
+    }
+    if (std.mem.eql(u8, path, "/abort")) return error.AbortRequest;
+    if (std.mem.eql(u8, path, "/unfinished")) {
+        var sink = try exchange.respondStream(.ok, "text/plain", null);
+        const count = try sink.write(&large_body);
+        try testing.expect(count > 0);
+        return;
+    }
+    if (std.mem.eql(u8, path, "/ring")) {
+        try exchange.respond(.ok, "text/plain", boundary_body[0 .. boundary_body.len - 1]);
+        return;
+    }
+    if (std.mem.eql(u8, path, "/ring-plus")) {
+        try exchange.respond(.ok, "text/plain", &boundary_body);
+        return;
     }
     if (std.mem.eql(u8, path, "/slow")) {
         // The client resets this stream while the handler is here, so the
@@ -388,10 +409,14 @@ test "the driver serves more requests than its stream table" {
             3 => "/composed",
             4 => "/streamed",
             5 => "/half",
+            6 => "/ring",
+            7 => "/ring-plus",
+            8 => "/abort",
+            9 => "/unfinished",
             else => std.mem.print(&path_buffer, "/{d}", .{i}) catch unreachable,
         };
         const fields = [_]http.Header{
-            .{ .name = ":method", .value = "GET" },
+            .{ .name = ":method", .value = if (i == 8) "POST" else "GET" },
             .{ .name = ":scheme", .value = "https" },
             .{ .name = ":authority", .value = "test.local" },
             .{ .name = ":path", .value = path },
@@ -401,7 +426,10 @@ test "the driver serves more requests than its stream table" {
         const id: u62 = @intCast(stream.id);
         client.request = stream;
         client.outcome = .{};
-        try client.session.submitRequest(testing.allocator, id, &fields, true);
+        try client.session.submitRequest(testing.allocator, id, &fields, i != 8);
+        if (i == 8) {
+            try client.session.submitData(testing.allocator, id, "unread request body", true);
+        }
         try client.drain();
 
         if (i == 1) {
@@ -461,12 +489,20 @@ test "the driver serves more requests than its stream table" {
         stream.close(io);
         client.request = null;
 
-        if (i == 5) {
+        if (i == 5 or i == 8 or i == 9) {
             try testing.expect(client.outcome.reset);
+            if (i == 9) try testing.expect(client.outcome.len < large_body.len);
             continue;
         }
         try testing.expectEqual(http.Status.ok, client.outcome.status.?);
-        if (i == 0 or i == 2) {
+        if (i == 6 or i == 7) {
+            const expected_len = if (i == 6) boundary_body.len - 1 else boundary_body.len;
+            try testing.expectEqualSlices(
+                u8,
+                boundary_body[0..expected_len],
+                client.outcome.bytes[0..client.outcome.len],
+            );
+        } else if (i == 0 or i == 2) {
             try testing.expectEqualSlices(
                 u8,
                 &large_body,
@@ -494,7 +530,7 @@ test "the driver serves more requests than its stream table" {
     }
 
     try testing.expect(context.saw_backpressure.load(.acquire));
-    try testing.expectEqual(request_count - 2, normal);
+    try testing.expectEqual(request_count - 4, normal);
 
     connection.close(io);
     try serving.await(io);

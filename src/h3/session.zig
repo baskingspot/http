@@ -1032,6 +1032,18 @@ pub const Session = struct {
         return self.streams.contains(stream_id);
     }
 
+    /// Whether more request bytes may be fed. A reset closes that side at
+    /// once, even while the reset action remains queued.
+    pub fn acceptsReceive(self: *Session, stream_id: u62) bool {
+        const stream = self.streams.get(stream_id) orelse return false;
+        return !stream.remote_closed;
+    }
+
+    pub fn isLocalClosed(self: *Session, stream_id: u62) bool {
+        const stream = self.streams.get(stream_id) orelse return true;
+        return stream.local_closed;
+    }
+
     fn removeStream(self: *Session, allocator: Allocator, stream_id: u62) void {
         const removed = self.streams.fetchRemove(stream_id) orelse return;
         const stream = removed.value;
