@@ -71,8 +71,8 @@ All notable changes to http are recorded here. The format follows
   v0.4.6 tarball. A consumer that also depends on tls must pin the same commit;
   the tarball and the commit both report 0.4.6 but are different packages.
 - The package now depends on `baskingspot/quic` at
-  `git+https://github.com/baskingspot/quic#cb74cb8b9fc8f79507e6255a6c6b1b2267e74582`
-  (hash `quic-0.0.0-3wsQmlD-DgBi6gDGcf2qav_25nwhLBrFwl1ebSDW1RlY`), which pins
+  `git+https://github.com/baskingspot/quic#e7fd86e1850f112cac99f907d543a640e84009c9`
+  (hash `quic-0.0.0-3wsQmu4CDwCZCKU1DjuUnoVVW0DIutOlY3j4QVJBx6zo`), which pins
   tls at the commit above and reuses acknowledged stream send-ring storage.
   A consumer fetches quic even when it uses only `http.h1`; a consumer that
   also depends on quic must pin the same commit, or the build has two quic
