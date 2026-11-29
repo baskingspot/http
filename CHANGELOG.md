@@ -55,9 +55,9 @@ All notable changes to http are recorded here. The format follows
 ### Changed
 
 - **Breaking:** `Exchange.respond` streams, so `Engine.max_body_bytes` and
-  `error.ResponseTooLarge` are removed. A caller that capped a response by
-  reading the constant needs no replacement; a caller that matched the error
-  loses the arm.
+  `Exchange.respond`'s `error.ResponseTooLarge` are removed. A caller that
+  capped a response by reading the constant needs no replacement; a caller
+  that matched the error loses the arm.
 - **Breaking:** TLS is folded into `http` as `http.tls`. `@import("http_tls")`
   and `b.dependency("http", .{ .tls = true })` are removed; import `http` and
   use `http.tls`.
@@ -75,7 +75,7 @@ All notable changes to http are recorded here. The format follows
   v0.4.6 tarball. A consumer that also depends on tls must pin the same commit;
   the tarball and the commit both report 0.4.6 but are different packages.
 - The package now depends on `baskingspot/quic` at
-  `git+https://github.com/baskingspot/quic#e7fd86e1850f112cac99f907d543a640e84009c9`
+  `git+https://github.com/baskingspot/quic#30f9c9c182bc55d518a06380adcfbb860a80d2b8`
   (hash `quic-0.0.0-3wsQmu4CDwCZCKU1DjuUnoVVW0DIutOlY3j4QVJBx6zo`), which pins
   tls at the commit above and reuses acknowledged stream send-ring storage.
   A consumer fetches quic even when it uses only `http.h1`; a consumer that

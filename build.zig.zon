@@ -44,7 +44,7 @@
             .hash = "tls-0.4.6-nf2MKCXDQgCZlpIX2Mi6h1kpohCSmRnFwO3FOScQ2C-T",
         },
         .quic = .{
-            .url = "git+https://github.com/baskingspot/quic#e7fd86e1850f112cac99f907d543a640e84009c9",
+            .url = "git+https://github.com/baskingspot/quic#30f9c9c182bc55d518a06380adcfbb860a80d2b8",
             .hash = "quic-0.0.0-3wsQmu4CDwCZCKU1DjuUnoVVW0DIutOlY3j4QVJBx6zo",
         },
         .cli = .{
