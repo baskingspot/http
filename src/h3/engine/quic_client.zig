@@ -480,6 +480,8 @@ pub fn Client(comptime limits: quic_io.SizingLimits) type {
             /// response copies the body and headers into its own arena, so the
             /// buffer and request fields remain the caller's. A larger body
             /// returns `error.ResponseTooLarge`, never a partial response.
+            /// A concurrent second call returns `error.RequestInProgress`;
+            /// use another connection for overlap.
             pub fn request(
                 self: *Connection,
                 allocator: Allocator,
