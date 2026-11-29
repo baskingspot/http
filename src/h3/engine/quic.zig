@@ -372,6 +372,7 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                 error.Canceled => {},
             };
             control.close(io);
+            encoder.close(io);
             decoder.close(io);
         }
 

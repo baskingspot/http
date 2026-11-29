@@ -7,6 +7,10 @@ All notable changes to http are recorded here. The format follows
 
 ### Added
 
+- The HTTP/3 server opens the QPACK encoder stream and passes its id to the
+  session, so the dynamic encoder added below is reachable from `Engine`. The
+  server previously initialized without `encoder_stream`, which left the encoder
+  nowhere to write and the dynamic table unused.
 - `qpack.Encoder.initDynamic` adds the QPACK dynamic table and encoder-stream
   instructions. The encoder references an entry only after the peer's decoder
   acknowledges it, so a field section never blocks. `h3.Session` opens the
