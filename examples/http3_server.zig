@@ -34,10 +34,10 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const address: quic_io.IpAddress = .{ .ip4 = .loopback(8443) };
 
-    std.debug.print(
-        "http3: serving 127.0.0.1:8443, crypto {s}\n",
-        .{build_options.crypto},
-    );
+    // Announced once, after the socket is bound and the endpoint is built: a
+    // readiness check that watches this line must not see it before the port
+    // can answer. Printing first made every such check race the bind.
+    var announced = false;
 
     while (true) {
         const socket = try address.bind(io, .{ .mode = .dgram });
@@ -67,6 +67,14 @@ pub fn main(init: std.process.Init) !void {
         // The loop body is its own scope: this runs at the end of every
         // connection, not once at the end of the loop.
         defer endpoint.deinit(io);
+
+        if (!announced) {
+            std.debug.print(
+                "http3: serving 127.0.0.1:8443, crypto {s}\n",
+                .{build_options.crypto},
+            );
+            announced = true;
+        }
 
         Engine.serve(io, init.gpa, &endpoint, .{
             .context = undefined,
