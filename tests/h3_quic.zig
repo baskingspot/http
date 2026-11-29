@@ -546,3 +546,17 @@ test "the driver serves more requests than its stream table" {
     try serving.await(io);
     joined = true;
 }
+
+// Compile-only. This is the guide's `## Serve it over QUIC` streaming snippet,
+// kept in step with it by hand.
+test "the guide's streaming snippet type-checks" {
+    const snippet = struct {
+        fn run(exchange: *Engine.Exchange) anyerror!void {
+            var sink = try exchange.respondStream(.ok, "text/plain", null);
+            try sink.writeAll("hello\n");
+            try sink.writeAll("goodbye\n");
+            try sink.end();
+        }
+    };
+    _ = &snippet.run;
+}

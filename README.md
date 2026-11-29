@@ -60,7 +60,6 @@ Not implemented:
 - Middleware: `engine.Handler` is one vtable with four entries, and nothing chains around it.
 - Server push: a received `PUSH_PROMISE` is a connection error `PROTOCOL_ERROR`.
 - HTTP/3 connection reuse: `h3.engine.quic` serves one connection per `quic-io` endpoint and `h3.engine.quic_client` runs one request at a time on one; a concurrent second request is `error.RequestInProgress`, and there is no pool above `quic-io`.
-- Streaming response bodies on HTTP/3: `Exchange.respond` writes the whole body into the stream's fixed send buffer, so a body over `Engine.max_body_bytes` is `error.ResponseTooLarge` and that stream is reset.
 - Server push, priorities, datagrams, and 0-RTT on HTTP/3: a received push stream or `PUSH_PROMISE` is an error, `PRIORITY_UPDATE` is ignored, and RFC 9221 and 0-RTT have no code.
 
 ## Install
