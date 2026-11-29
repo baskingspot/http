@@ -54,6 +54,7 @@ fn serverHandle(raw: *anyopaque, exchange: *Server.Exchange) anyerror!void {
         try exchange.respond(.ok, "application/octet-stream", &body);
         return;
     }
+    if (std.mem.eql(u8, path, "/abort")) return error.AbortRequest;
     if (std.mem.eql(u8, path, "/headers")) {
         const fields = [_]http.Header{
             .{ .name = ":status", .value = "200" },
@@ -212,6 +213,51 @@ test "the client engine collects bodies and preserves headers" {
     try testing.expectEqualStrings("x-second", headers.headers.items[1].name);
     try testing.expectEqualStrings("0123456789abcdef", headers.headers.items[1].value);
     try testing.expectEqualStrings(header_body, headers.body);
+
+    connection.deinit();
+    connected = false;
+    try serving.await(io);
+    joined = true;
+}
+
+test "a stopped request fails without closing the connection" {
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var address: quic_io.IpAddress = undefined;
+    defer server_endpoint.deinit(io);
+    try listen(io, &address);
+    var context: Context = .{ .io = io };
+    var serving = try io.concurrent(Server.serve, .{
+        io,
+        testing.allocator,
+        &server_endpoint,
+        Server.Handler{ .context = &context, .handle = serverHandle },
+    });
+    var joined = false;
+    defer if (!joined) {
+        serving.cancel(io) catch |err| switch (err) {
+            error.Canceled => {},
+            else => {},
+        };
+    };
+
+    defer client_endpoint.deinit(io);
+    var connection = try connect(io, address);
+    var connected = true;
+    defer if (connected) connection.deinit();
+    var guard = try io.concurrent(watchdog, .{ io, connection.state.connection });
+    defer guard.cancel(io) catch |err| switch (err) {
+        error.Canceled => {},
+    };
+
+    var buffer: [64]u8 = undefined;
+    try testing.expectError(error.StreamReset, fetch(&connection, "/abort", &buffer));
+    var response = try fetch(&connection, "/", &buffer);
+    defer response.deinit();
+    try testing.expectEqual(http.Status.ok, response.status);
+    try testing.expectEqualStrings(small_body, response.body);
 
     connection.deinit();
     connected = false;

@@ -164,9 +164,16 @@ const Client = struct {
     }
 
     fn writeStream(self: *Client, stream: quic_io.Stream, bytes: []const u8, fin: bool) !void {
+        const outcome = self.outcomeFor(@intCast(stream.id));
         var pos: usize = 0;
         while (pos < bytes.len) {
-            const n = try stream.write(self.io, bytes[pos..]);
+            const n = stream.write(self.io, bytes[pos..]) catch |err| switch (err) {
+                error.StreamReset => {
+                    outcome.reset = true;
+                    return;
+                },
+                else => return err,
+            };
             if (n == 0) return error.NoSpace;
             pos += n;
         }
@@ -428,6 +435,9 @@ test "the driver serves more requests than its stream table" {
         client.outcome = .{};
         try client.session.submitRequest(testing.allocator, id, &fields, i != 8);
         if (i == 8) {
+            // Send HEADERS first. The server's reset must arrive before DATA.
+            try client.drain();
+            try Io.sleep(io, .{ .nanoseconds = 20 * std.time.ns_per_ms }, .awake);
             try client.session.submitData(testing.allocator, id, "unread request body", true);
         }
         try client.drain();
