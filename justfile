@@ -47,7 +47,13 @@ fuzz-run LIMIT TIMEOUT:
     log=$(mktemp)
     trap 'rm -f "${log}"' EXIT
     timeout --kill-after=5s "{{ TIMEOUT }}" zig build fuzz -Doptimize=ReleaseSafe --fuzz="{{ LIMIT }}" 2>&1 | tee "${log}"
-    status=${PIPESTATUS[0]}
+    statuses=("${PIPESTATUS[@]}")
+    status=${statuses[0]}
+    tee_status=${statuses[1]:-0}
+    if [[ ${tee_status} -ne 0 ]]; then
+        echo "fuzz-run: tee failed (${tee_status}); the log is incomplete" >&2
+        exit 1
+    fi
     if [[ ${status} -eq 124 ]]; then
         echo "fuzz-run: timed out after {{ TIMEOUT }}" >&2
         exit 124
