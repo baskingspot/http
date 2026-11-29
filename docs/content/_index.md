@@ -21,7 +21,7 @@ storage you own, and never allocate.
 - [HPACK](#hpack): `hpack.Decoder` and `hpack.Encoder` share the static and dynamic tables, and `prefix_int` and `huffman` are the primitives QPACK reuses.
 - [The client contract](#the-client-contract): `client.Request` and `client.Body` are protocol-neutral, and `client.Client` dispatches to an h1 or an h2 adapter.
 - [Running a server](#running-a-server): `engine.Handler(Exchange)` is the one vtable every engine calls, and `http.tls` adds TLS; the h1 and h2 engines import no TLS.
-- [HTTP/3](#http-3): `h3.Session` runs one connection over numbered QUIC streams, `qpack` reads the field sections, and `h3.engine.quic` serves it on `quic-io`.
+- [HTTP/3](#http-3): `h3.Session` runs one connection over numbered QUIC streams, `qpack` reads the field sections, `h3.engine.quic` serves it on `quic-io`, and `h3.engine.quic_client` asks for one document.
 - [Performance](#performance): head-parser time on four heads, measured over the corpus in `bench/h1_bench.zig`, with the table as the only place the numbers live.
 - [Limits](#limits): no streaming request bodies, no connection reuse, and the rest of what is not here.
 
@@ -1351,18 +1351,25 @@ binds an endpoint and keeps it:
 const Client = http.h3.engine.quic_client.Client(limits);
 
 var endpoint: Client.Endpoint = undefined;
-var connection = try Client.connect(allocator, &endpoint, .{
+var connection = Client.connect(allocator, &endpoint, .{
     .io = io,
     .socket = socket,
     .peer = address,
     .server_name = "example.com",
     .alpn = &.{"h3"},
     .trust = .insecure,
-});
-defer connection.deinit();
+}) catch |err| {
+    // As with `listen`, the endpoint owns the socket once `connect` runs.
+    endpoint.deinit(io);
+    return err;
+};
+defer {
+    connection.deinit();
+    endpoint.deinit(io);
+}
 
 var body: [16 * 1024]u8 = undefined;
-const response = try connection.request(allocator, &.{
+var response = try connection.request(allocator, &.{
     .{ .name = ":method", .value = "GET" },
     .{ .name = ":scheme", .value = "https" },
     .{ .name = ":authority", .value = "example.com" },
@@ -1372,10 +1379,11 @@ defer response.deinit();
 ```
 
 `request` returns when the response is complete. The response owns its headers
-and body in an arena, so `body` and the request fields stay the caller's and
-the response outlives both. A body larger than `body_buffer` is
-`error.ResponseTooLarge`, and a stream that ends before the head is complete is
-`error.ResponseTruncated`; neither returns a partial response.
+and body in an arena, so `body` and the request fields stay the caller's, and
+it has to be `var` because `deinit` takes a mutable pointer. A body larger than
+`body_buffer` is `error.ResponseTooLarge`, and a body shorter than the
+`Content-Length` the head declared is `error.ResponseTruncated`; neither
+returns a partial response.
 
 A connection runs one request at a time. A concurrent second call returns
 `error.RequestInProgress`, and overlap needs a second connection, because
