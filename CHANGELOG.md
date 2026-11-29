@@ -39,6 +39,10 @@ All notable changes to http are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `Exchange.respond` streams, so `Engine.max_body_bytes` and
+  `error.ResponseTooLarge` are removed. A caller that capped a response by
+  reading the constant needs no replacement; a caller that matched the error
+  loses the arm.
 - **Breaking:** TLS is folded into `http` as `http.tls`. `@import("http_tls")`
   and `b.dependency("http", .{ .tls = true })` are removed; import `http` and
   use `http.tls`.
