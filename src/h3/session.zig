@@ -771,8 +771,10 @@ pub const Session = struct {
         if (total > limit) return self.fail(allocator, .excessive_load);
 
         if (stream.assembly.len < total) {
-            if (stream.assembly.len != 0) allocator.free(stream.assembly);
-            stream.assembly = try allocator.alloc(u8, total);
+            // `realloc` keeps the bytes already assembled: a payload that
+            // arrives in more than one run is assembled across calls, and the
+            // earlier runs stay in the front of the buffer.
+            stream.assembly = try allocator.realloc(stream.assembly, total);
         }
         @memcpy(stream.assembly[stream.assembly_len..][0..bytes.len], bytes);
         stream.assembly_len = total;
@@ -1174,6 +1176,46 @@ test "a client and server exchange a request and a response" {
     const response = (try client.nextEvent(testing.allocator)).?.response;
     try testing.expectEqual(@as(u16, 200), response.head.status.code());
     try testing.expect(response.end_stream);
+}
+
+test "a payload split across two receives keeps its prefix" {
+    var client = try Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = 2,
+        .decoder_stream = 6,
+    });
+    defer client.deinit(testing.allocator);
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+
+    try initSettings(testing.allocator, &client, &server);
+    try initSettings(testing.allocator, &server, &client);
+
+    try client.submitRequest(testing.allocator, 0, &.{
+        .{ .name = ":method", .value = "GET" },
+        .{ .name = ":scheme", .value = "https" },
+        .{ .name = ":authority", .value = "example.com" },
+        .{ .name = ":path", .value = "/split-across-reads" },
+    }, true);
+
+    // Cut inside the HEADERS payload, past the frame header, so the block is
+    // assembled from two runs of bytes.
+    const write = client.nextAction().?.write;
+    const cut = write.bytes.len / 2;
+    try testing.expect(cut > 4);
+    try testing.expect(cut < write.bytes.len);
+    try testing.expectEqual(cut, server.receive(testing.allocator, write.stream_id, write.bytes[0..cut], false));
+    try testing.expectEqual(write.bytes.len - cut, server.receive(testing.allocator, write.stream_id, write.bytes[cut..], write.fin));
+    client.release(testing.allocator);
+
+    const request = (try server.nextEvent(testing.allocator)).?.request;
+    try testing.expectEqual(@as(u62, 0), request.stream_id);
+    try testing.expectEqualStrings("/split-across-reads", request.head.path.?);
+    try testing.expect(request.end_stream);
 }
 
 /// Drain one write from `from` into `to`, requiring full consumption.
