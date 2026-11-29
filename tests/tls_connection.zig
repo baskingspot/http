@@ -531,6 +531,11 @@ const TransferStop = struct {
         const self: *TransferStop = @ptrCast(@alignCast(context));
         self.calls += 1;
         if (phase != .transfer) return true;
+        // Not armed yet: the window opens when the test sets `start`, which is
+        // after the head is read. Arming it before `send` lets a slow machine
+        // spend the window inside `send`, and then the read fails before the
+        // body is ever touched.
+        if (self.start == 0) return true;
         const now = Io.Clock.awake.now(self.io).nanoseconds;
         return now - self.start < self.after_ns;
     }
@@ -562,7 +567,6 @@ test "a transfer hook ends a TLS body read the peer stalled" {
     defer url.deinit(allocator);
 
     var state: TransferStop = .{ .io = harness.io, .after_ns = 150 * std.time.ns_per_ms };
-    state.start = Io.Clock.awake.now(harness.io).nanoseconds;
 
     var connector: http_tls.client.Connector = .init(.{ .trust = .{ .pem = ca_pem } });
     var client: http.client.Client = undefined;
@@ -578,6 +582,8 @@ test "a transfer hook ends a TLS body read the peer stalled" {
 
     var got: [20]u8 = undefined;
     var writer: Io.Writer = .fixed(&got);
+    // The head is in; the body read is what the hook must end.
+    state.start = Io.Clock.awake.now(harness.io).nanoseconds;
     const started = Io.Clock.awake.now(harness.io).nanoseconds;
     try testing.expectError(error.ReadFailed, response.body.reader.streamRemaining(&writer));
     const elapsed = Io.Clock.awake.now(harness.io).nanoseconds - started;
