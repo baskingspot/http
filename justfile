@@ -31,10 +31,44 @@ fixture-qpack:
     nix shell --impure --expr "let p = builtins.getFlake \"github:NixOS/nixpkgs/$rev\"; in p.legacyPackages.\${builtins.currentSystem}.python3.withPackages (ps: [ ps.aioquic ])" -c go -C tools/qpack-interop run . -root "$PWD" > tests/qpack-interop.txtar.tmp
     mv tests/qpack-interop.txtar.tmp tests/qpack-interop.txtar
 
-[doc("Run the fuzzer with an iteration budget, for example `just fuzz 50M`. Uses the built-in test runner, which testingx does not replace in fuzz mode. ReleaseSafe keeps the loop on optimized code with the safety checks on")]
+[doc("Fuzz with an iteration budget, for example `just fuzz 50M`. Uses the built-in test runner, which testingx does not replace in fuzz mode. ReleaseSafe keeps the loop on optimized code with the safety checks on. Fails when the fuzzer reports a failure even though `zig build` exits 0 (baskingspot/testingx#9)")]
 [group("test")]
-fuzz LIMIT="10M":
-    zig build fuzz -Doptimize=ReleaseSafe --fuzz={{ LIMIT }}
+fuzz LIMIT="10M" TIMEOUT="10m":
+    just fuzz-run "{{ LIMIT }}" "{{ TIMEOUT }}"
+
+# Zig 0.17.1 exits 0 when a fuzz target *returns an error*: only a panic fails
+# the step. Every invariant in these targets is an `expect`, so a campaign that
+# finds a real violation would print one line and look green. The wrapper reads
+# the output as well as the status. Same shape as testingx's `fuzz-run`.
+[group("test")]
+fuzz-run LIMIT TIMEOUT:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    log=$(mktemp)
+    trap 'rm -f "${log}"' EXIT
+    timeout --kill-after=5s "{{ TIMEOUT }}" zig build fuzz -Doptimize=ReleaseSafe --fuzz="{{ LIMIT }}" 2>&1 | tee "${log}"
+    statuses=("${PIPESTATUS[@]}")
+    status=${statuses[0]}
+    tee_status=${statuses[1]:-0}
+    if [[ ${tee_status} -ne 0 ]]; then
+        echo "fuzz-run: tee failed (${tee_status}); the log is incomplete" >&2
+        exit 1
+    fi
+    if [[ ${status} -eq 124 ]]; then
+        echo "fuzz-run: timed out after {{ TIMEOUT }}" >&2
+        exit 124
+    fi
+    if [[ ${status} -ne 0 ]]; then
+        exit "${status}"
+    fi
+    if grep -Eq 'failed with error\.|terminated with signal|input saved to ' "${log}"; then
+        echo "fuzz-run: fuzzer reported a failure while zig build exited 0" >&2
+        exit 1
+    fi
+    if ! grep -q '======= FUZZING REPORT =======' "${log}"; then
+        echo "fuzz-run: no fuzzing report in the output" >&2
+        exit 1
+    fi
 
 [doc("Run benchmarks (ReleaseFast by default); args pass to the binary: just bench --benchtime=250ms --filter=Negotiate")]
 [group("bench")]
