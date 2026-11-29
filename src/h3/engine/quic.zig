@@ -35,6 +35,9 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
         const max_frame: usize = max_header_block + 16;
         /// A DATA frame's type byte plus the worst-case 8-byte length varint.
         const data_frame_overhead: usize = 1 + 8;
+        /// One outbound DATA payload. This is larger than `max_data_event`,
+        /// which bounds inbound events. The send buffer's 16-byte margin
+        /// leaves seven bytes after the worst-case frame header.
         const max_data_payload: usize = max_frame - data_frame_overhead;
 
         comptime {
