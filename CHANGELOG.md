@@ -27,6 +27,13 @@ All notable changes to http are recorded here. The format follows
 - A response write that meets `StreamReset` or `StreamClosed` resets that
   stream instead of closing the connection, so a client can cancel a request
   while the handler runs.
+- `tests/qpack-interop.txtar` and `tools/qpack-interop`: a QPACK interop
+  fixture that `just qpack-fixture` regenerates. The field sections come from
+  quic-go's static-table encoder, from ls-qpack 2.6.2's dynamic encoder with
+  its encoder-stream instructions, and from RFC 9204 Appendix B.2 through B.4
+  for the Duplicate instruction, which neither encoder emitted. Every block
+  decodes on one table per connection, and both foreign decoders read this
+  package's static-only blocks back when the fixture is generated.
 
 ### Changed
 
@@ -52,6 +59,13 @@ All notable changes to http are recorded here. The format follows
   tls at the commit above. A consumer fetches quic even when it uses only
   `http.h1`; a consumer that also depends on quic must pin the same commit, or
   the build has two quic packages.
+
+### Fixed
+
+- `qpack.encoder_stream.apply` copies the referenced name into the end of the
+  caller's scratch buffer. A caller that parsed and applied with one buffer had
+  the instruction's value overwritten by the name copy, so the table stored a
+  corrupt value. Use a buffer that holds both, or keep the two separate.
 
 ## [0.8.2] - 2026-11-23
 
@@ -129,11 +143,6 @@ All notable changes to http are recorded here. The format follows
   to `.zero` deliberately.
 
 ### Fixed
-
-- `qpack.encoder_stream.apply` copies the referenced name into the end of the
-  caller's scratch buffer. A caller that parsed and applied with one buffer had
-  the instruction's value overwritten by the name copy, so the table stored a
-  corrupt value. Use a buffer that holds both, or keep the two separate.
 
 - The h1 readiness engines enforce `Limits.write_timeout` for streams. Source
   expiry reports `error.StreamIdleTimeout`, closes the source once, and releases
