@@ -271,10 +271,10 @@ test "the driver serves more requests than its stream table" {
     defer client.session.deinit(testing.allocator);
     try client.drain();
 
-    // The server's control and decoder streams. Their type bytes are enough to
-    // classify them; the client does not need the server's SETTINGS to read a
-    // static QPACK block.
-    for (0..2) |_| {
+    // The server's control, encoder, and decoder streams. Their type bytes are
+    // enough to classify them; the client does not need the server's SETTINGS
+    // to read a static QPACK block.
+    for (0..3) |_| {
         const stream = try connection.acceptStream(io);
         var buffer: [4096]u8 = undefined;
         var vectors = [1][]u8{&buffer};

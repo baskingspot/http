@@ -310,6 +310,7 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
             defer connection.close(io);
 
             const control = try connection.openStream(io, .uni);
+            const encoder = try connection.openStream(io, .uni);
             const decoder = try connection.openStream(io, .uni);
 
             var state: State = .{
@@ -320,12 +321,14 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                 .handler = handler,
             };
             state.entries[0] = .{ .id = @intCast(control.id), .stream = control };
-            state.entries[1] = .{ .id = @intCast(decoder.id), .stream = decoder };
-            state.entry_count = 2;
+            state.entries[1] = .{ .id = @intCast(encoder.id), .stream = encoder };
+            state.entries[2] = .{ .id = @intCast(decoder.id), .stream = decoder };
+            state.entry_count = 3;
 
             state.session = try Session.init(allocator, .{
                 .role = .server,
                 .control_stream = @intCast(control.id),
+                .encoder_stream = @intCast(encoder.id),
                 .decoder_stream = @intCast(decoder.id),
                 .qpack_max_table_capacity = 4096,
                 .qpack_blocked_streams = 16,
@@ -369,6 +372,7 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
                 error.Canceled => {},
             };
             control.close(io);
+            encoder.close(io);
             decoder.close(io);
         }
 
