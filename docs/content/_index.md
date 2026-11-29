@@ -1335,11 +1335,25 @@ fn handle(_: *anyopaque, exchange: *Engine.Exchange) anyerror!void {
 `quic-io`'s endpoint holds one connection's storage, so a server that accepts
 another connection needs a second endpoint.
 
-`Engine.max_body_bytes` is the largest body `respond` accepts: the stream's
-send buffer less the head reserve, and no more than a DATA frame can carry.
-With a 16 KiB `stream_ring` that is about 15 KiB. A larger body returns
-`error.ResponseTooLarge` without writing, and the driver resets that stream
-and keeps the connection.
+`Exchange.respond` sends a whole body and splits it into DATA frames as the
+transport takes them, so a body larger than the send buffer is fine. For a body
+that is produced as it goes, call `respondStream`:
+
+```zig
+fn handle(_: *anyopaque, exchange: *Engine.Exchange) anyerror!void {
+    var sink = try exchange.respondStream(.ok, "text/plain", null);
+    try sink.writeAll("hello\n");
+    try sink.writeAll("goodbye\n");
+    try sink.end();
+}
+```
+
+The third argument is the content length, or null when the total is not known
+yet. `write` accepts one bounded DATA frame and returns 0 when earlier output
+has not drained; `writeAll` waits and retries; `end` drains the rest and sends
+the FIN. A handler that returns without `end` has its queued output discarded
+and the stream reset, so a client never mistakes a partial body for a complete
+one.
 
 ## Ask for a document
 
@@ -1445,7 +1459,6 @@ Not implemented:
 - Routing. `h1.targetForm` classifies the target and stops. There is no router, no path parameter, and no method dispatch.
 - Middleware. `engine.Handler` is one vtable with four entries, and there is no chain, interceptor, or deferral hook.
 - HTTP/3 connection reuse. `h3.engine.quic` serves one connection per `quic-io` endpoint and `h3.engine.quic_client` runs one request at a time on one; a concurrent second request is `error.RequestInProgress`, and there is no pool of connections above `quic-io`.
-- Streaming response bodies on HTTP/3. `Exchange.respond` writes the whole body into the stream's fixed send buffer, so a body over `Engine.max_body_bytes` is `error.ResponseTooLarge` and the driver resets that stream.
 - Server push, priorities, datagrams, and 0-RTT on HTTP/3. A received push stream or `PUSH_PROMISE` is an error, `PRIORITY_UPDATE` is ignored, and RFC 9221 and 0-RTT have no code.
 - Server push on HTTP/2. A received `PUSH_PROMISE` is a connection error `PROTOCOL_ERROR`.
 - Priority scheduling. PRIORITY is parsed, checked for a self-dependency, and otherwise ignored.
