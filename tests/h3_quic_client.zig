@@ -261,3 +261,47 @@ test "a server close during a response fails the request and deinit is safe" {
     try serving.await(io);
     joined = true;
 }
+
+// Compile-only. This is the guide's `## Ask for a document` snippet, kept in
+// step with it by hand: the section shipped once with a `const` response that
+// `deinit` cannot take and with no endpoint cleanup, and nothing caught it.
+test "the guide's client snippet type-checks" {
+    const snippet = struct {
+        fn run(
+            allocator: std.mem.Allocator,
+            io: Io,
+            socket: Io.net.Socket,
+            address: quic_io.IpAddress,
+        ) !void {
+            const GuideClient = http.h3.engine.quic_client.Client(limits);
+
+            var endpoint: GuideClient.Endpoint = undefined;
+            var connection = GuideClient.connect(allocator, &endpoint, .{
+                .io = io,
+                .socket = socket,
+                .peer = address,
+                .server_name = "example.com",
+                .alpn = &.{"h3"},
+                .trust = .insecure,
+            }) catch |err| {
+                // As with `listen`, the endpoint owns the socket once `connect` runs.
+                endpoint.deinit(io);
+                return err;
+            };
+            defer {
+                connection.deinit();
+                endpoint.deinit(io);
+            }
+
+            var body: [16 * 1024]u8 = undefined;
+            var response = try connection.request(allocator, &.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = ":path", .value = "/" },
+            }, &body);
+            defer response.deinit();
+        }
+    };
+    _ = &snippet.run;
+}
