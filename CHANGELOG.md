@@ -16,11 +16,21 @@ All notable changes to http are recorded here. The format follows
   complete response bytes. `Connection.request` serializes requests and
   rejects an oversized body with `error.ResponseTooLarge`.
 - `qpack.Encoder.initDynamic` adds the QPACK dynamic table and encoder-stream
-  instructions. The encoder references an entry only after the peer's decoder
-  acknowledges it, so a field section never blocks. `h3.Session` opens the
-  encoder stream named in `Options.encoder_stream`, applies the peer's table
-  capacity, and carries the instructions; the decoder stream now feeds Insert
-  Count Increments into the encoder.
+  instructions. `h3.Session` opens the encoder stream named in
+  `Options.encoder_stream`, applies the peer's table capacity, and carries the
+  instructions; the decoder stream feeds Insert Count Increments into the
+  encoder.
+- `h3.Session.awaitingSection` reports a stream the session still owes work:
+  a field section it holds, the frames that arrived behind it, or its FIN. A
+  driver keeps the stream open until the section decodes.
+- `qpack.Encoder.encodeSection` names the request stream and may reference
+  entries the peer has not acknowledged yet, so a section can arrive blocked.
+  A field the table does not hold is inserted on the encoder stream and
+  referenced with a post-base index. `SETTINGS_QPACK_BLOCKED_STREAMS` caps the
+  streams at risk: the section that would exceed it references only entries the
+  peer has acknowledged. `acknowledgeSection` and `cancelSection` release the
+  entries the section held; `h3.Session` wires the peer's Section
+  Acknowledgments and Stream Cancellations to them.
 - `http.h3.engine.quic.Engine(limits)`: the HTTP/3 server over `quic-io`.
   `serve` accepts one connection per endpoint, opens the local control and
   QPACK decoder streams, tags every write to its QUIC stream, and dispatches
@@ -66,6 +76,15 @@ All notable changes to http are recorded here. The format follows
   `error.Incomplete` the cursor may have moved by one complete header. Before
   this, a header that ended a read was skipped from the next read's payload, so
   a frame split at that boundary lost its first payload bytes.
+- **Breaking:** `qpack.Encoder.encode` and `encodeFlags` write no dynamic
+  reference, even on an encoder with a dynamic table. They take no stream id,
+  so the encoder cannot record what the section referenced and cannot keep
+  those entries from being evicted. Call `encodeSection` with the request
+  stream id; `encode` is the static-only path.
+- Eviction stops at the oldest entry an unacknowledged field section still
+  references, as well as at the Known Received Count (RFC 9204 §2.1.1). An
+  insert that would cross either line is skipped and the field stays a
+  literal, where before only the Known Received Count protected an entry.
 - **Breaking:** TLS is folded into `http` as `http.tls`. `@import("http_tls")`
   and `b.dependency("http", .{ .tls = true })` are removed; import `http` and
   use `http.tls`.
@@ -91,6 +110,29 @@ All notable changes to http are recorded here. The format follows
   packages.
 
 ### Fixed
+
+- `h3.engine.quic` and `h3.engine.quic_client` close a stream only after the
+  session releases it. A request or response head that arrived blocked, or the
+  frames behind one, used to be reset at the peer's FIN: the server dropped the
+  request and the client ended the response with `error.EndOfStream`. The
+  driver now keeps the stream open and finishes it after `nextEvent` decodes
+  the section.
+- `h3.Session.nextEvent` reports a decoded held field section once. The retry
+  kept the event pending after returning it, so the next call repeated it: a
+  driver would run the handler twice for one request.
+- A stream that dies while its field section is held releases it: `reset`,
+  `submitReset`, and a stream error free the held section and the frames behind
+  it, so the stream is releasable and its `SETTINGS_QPACK_BLOCKED_STREAMS` slot
+  comes back. The decoder also sends the Stream Cancellation the peer's encoder
+  needs to drop those references (RFC 9204 §4.4.2), once, whether the stream
+  died before or after its section decoded.
+- A held field section that fails head validation ends that stream only: the
+  frames behind it are dropped instead of turning into a connection-wide
+  `H3_FRAME_UNEXPECTED` or a data event after the stream error.
+- A frame cut off by the peer's FIN behind a held field section is
+  `H3_FRAME_ERROR`, not a stream that waits for bytes that will never come.
+- Both engines close every stream handle they still hold when a connection
+  ends, including a stream kept open for a held field section.
 
 - `qpack.encoder_stream.apply` copies the referenced name into the end of the
   caller's scratch buffer. A caller that parsed and applied with one buffer had
