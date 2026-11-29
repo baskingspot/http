@@ -44,7 +44,7 @@ The library is pre-1.0 and the API is not frozen; a consumer pins a version.
 - [The client contract](https://baskingspot.dev/http/#the-client-contract): `client.Request` and `client.Body` are protocol-neutral, `client.Response.body.reader` is a `std.Io.Reader` over a framing-blind decoder, and `client.Client` dispatches to an h1 or an h2 adapter.
 - [The client](https://baskingspot.dev/http/#the-client): `client.Client.send` dials and sends in one call, `attached` takes a socket you already own, and `client.transport.Connector` is the seam that keeps TLS behind `http.tls`.
 - [Running a server](https://baskingspot.dev/http/#running-a-server): `engine.Handler(Exchange)` is the one vtable every engine calls, and `http.tls` adds TLS; the h1 and h2 engines import no TLS.
-- [HTTP/3](https://baskingspot.dev/http/#http-3): `h3.Session` runs one connection over numbered QUIC streams, `qpack` reads the field sections, and `h3.engine.quic` serves it on `quic-io`.
+- [HTTP/3](https://baskingspot.dev/http/#http-3): `h3.Session` runs one connection over numbered QUIC streams, `qpack` reads the field sections, `h3.engine.quic` serves it on `quic-io`, and `h3.engine.quic_client` asks for one document.
 - [Performance](https://baskingspot.dev/http/#performance): head-parser time on four heads, measured over the corpus in `bench/h1_bench.zig`, with the table as the only place the numbers live.
 - [Limits](https://baskingspot.dev/http/#limits): no chunked request bodies on h1, no connection reuse, and the rest of what is not here.
 
@@ -59,7 +59,7 @@ Not implemented:
 - Routing: `h1.targetForm` classifies the target and stops. There is no router and no method dispatch.
 - Middleware: `engine.Handler` is one vtable with four entries, and nothing chains around it.
 - Server push: a received `PUSH_PROMISE` is a connection error `PROTOCOL_ERROR`.
-- HTTP/3 client and connection reuse: `h3.engine.quic` serves one connection per `quic-io` endpoint, and there is no HTTP/3 client engine and no pool above `quic-io`; `h3.Session` runs either role for a caller that owns a connection.
+- HTTP/3 connection reuse: `h3.engine.quic` serves one connection per `quic-io` endpoint and `h3.engine.quic_client` runs one request at a time on one; a concurrent second request is `error.RequestInProgress`, and there is no pool above `quic-io`.
 - Streaming response bodies on HTTP/3: `Exchange.respond` writes the whole body into the stream's fixed send buffer, so a body over `Engine.max_body_bytes` is `error.ResponseTooLarge` and that stream is reset.
 - Server push, priorities, datagrams, and 0-RTT on HTTP/3: a received push stream or `PUSH_PROMISE` is an error, `PRIORITY_UPDATE` is ignored, and RFC 9221 and 0-RTT have no code.
 

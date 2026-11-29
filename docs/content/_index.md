@@ -1342,6 +1342,46 @@ With a 16 KiB `stream_ring` that is about 15 KiB. A larger body returns
 `error.ResponseTooLarge` without writing, and the driver resets that stream
 and keeps the connection.
 
+## Ask for a document
+
+`h3.engine.quic_client.Client(limits)` is the mirror of that engine. The caller
+binds an endpoint and keeps it:
+
+```zig
+const Client = http.h3.engine.quic_client.Client(limits);
+
+var endpoint: Client.Endpoint = undefined;
+var connection = try Client.connect(allocator, &endpoint, .{
+    .io = io,
+    .socket = socket,
+    .peer = address,
+    .server_name = "example.com",
+    .alpn = &.{"h3"},
+    .trust = .insecure,
+});
+defer connection.deinit();
+
+var body: [16 * 1024]u8 = undefined;
+const response = try connection.request(allocator, &.{
+    .{ .name = ":method", .value = "GET" },
+    .{ .name = ":scheme", .value = "https" },
+    .{ .name = ":authority", .value = "example.com" },
+    .{ .name = ":path", .value = "/" },
+}, &body);
+defer response.deinit();
+```
+
+`request` returns when the response is complete. The response owns its headers
+and body in an arena, so `body` and the request fields stay the caller's and
+the response outlives both. A body larger than `body_buffer` is
+`error.ResponseTooLarge`, and a stream that ends before the head is complete is
+`error.ResponseTruncated`; neither returns a partial response.
+
+A connection runs one request at a time. A concurrent second call returns
+`error.RequestInProgress`, and overlap needs a second connection, because
+`quic-io`'s endpoint holds one connection's storage. There are no redirects and
+no cookie jar.
+
 # Performance
 
 Head-parser numbers, `ReleaseFast` on Linux aarch64, `neoverse_v3`, measured
@@ -1397,7 +1437,7 @@ Not implemented:
 - Cookies. `Headers` never combines `Set-Cookie`, h2 `cookie` lines stay separate, and there is no jar.
 - Routing. `h1.targetForm` classifies the target and stops. There is no router, no path parameter, and no method dispatch.
 - Middleware. `engine.Handler` is one vtable with four entries, and there is no chain, interceptor, or deferral hook.
-- HTTP/3 client and connection reuse. `h3.engine.quic` serves one connection per `quic-io` endpoint, and there is no HTTP/3 client engine and no pool above `quic-io`. `h3.Session` runs either role for a caller that owns a connection.
+- HTTP/3 connection reuse. `h3.engine.quic` serves one connection per `quic-io` endpoint and `h3.engine.quic_client` runs one request at a time on one; a concurrent second request is `error.RequestInProgress`, and there is no pool of connections above `quic-io`.
 - Streaming response bodies on HTTP/3. `Exchange.respond` writes the whole body into the stream's fixed send buffer, so a body over `Engine.max_body_bytes` is `error.ResponseTooLarge` and the driver resets that stream.
 - Server push, priorities, datagrams, and 0-RTT on HTTP/3. A received push stream or `PUSH_PROMISE` is an error, `PRIORITY_UPDATE` is ignored, and RFC 9221 and 0-RTT have no code.
 - Server push on HTTP/2. A received `PUSH_PROMISE` is a connection error `PROTOCOL_ERROR`.
