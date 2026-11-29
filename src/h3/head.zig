@@ -441,6 +441,10 @@ const Model = struct {
     duplicate_pseudo: bool = false,
     pseudo_after_field: bool = false,
     unknown_pseudo: bool = false,
+    /// A request has no `:status`. The production parser rejects it as an
+    /// unknown pseudo-header for this direction, so a successful parse must
+    /// never see one.
+    request_status: bool = false,
 
     fn of(fields: []const Header) Model {
         var seen: [6]?[]const u8 = @splat(null);
@@ -452,6 +456,7 @@ const Model = struct {
                     model.unknown_pseudo = true;
                     continue;
                 };
+                if (pseudo == Pseudo.@":status") model.request_status = true;
                 const slot = &seen[@backingInt(pseudo)];
                 if (slot.* != null) model.duplicate_pseudo = true;
                 slot.* = field.value;
@@ -514,6 +519,7 @@ test "fuzz request heads against a bounded model" {
             try testing.expect(!want.pseudo_after_field);
             try testing.expect(!want.duplicate_pseudo);
             try testing.expect(!want.unknown_pseudo);
+            try testing.expect(!want.request_status);
             try testing.expect(!want.second_host);
             try testing.expect(want.method != null);
 
