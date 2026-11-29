@@ -438,7 +438,10 @@ test "fuzz parse against a bounded model" {
             };
 
             const end = @as(u64, (try parseHeader(input)).consumed) + frame.header.length;
-            try testing.expectEqual(@as(u64, input.len), end);
+            // A frame may end before the buffer does: the bytes after it
+            // belong to the next frame. What must hold is that the payload
+            // never ran past the bytes the caller gave.
+            try testing.expect(end <= input.len);
 
             switch (frame.body) {
                 .data => |payload| try testing.expectEqual(

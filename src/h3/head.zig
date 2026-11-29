@@ -328,3 +328,439 @@ test "the response and trailer rules are the shared ones" {
         .{ .name = ":status", .value = "200" },
     } }));
 }
+
+// The fuzz target below reads a field list out of raw bytes: a length byte,
+// the name, a length byte, the value, repeated. The corpus seeds use the same
+// encoding, so `seedBytes` turns the RFC vectors from the tests above into
+// inputs a mutation can wander away from. A length that runs past the storage
+// or the input ends the list, so a truncated list is a prefix, not a failure.
+const fuzz_input_len = 256;
+const fuzz_max_fields = 16;
+const fuzz_max_name = 24;
+const fuzz_max_value = 32;
+
+/// A corpus entry for a target that reads its input with `Smith.slice`: the
+/// length as four little-endian bytes, then the encoded field list.
+fn seedBytes(comptime fields: []const Header) []const u8 {
+    const body_len = comptime blk: {
+        if (fields.len > fuzz_max_fields) {
+            @compileError("seed has more fields than the target stores");
+        }
+        var len: usize = 0;
+        for (fields) |field| {
+            if (field.name.len > fuzz_max_name) @compileError("seed field name is too long");
+            if (field.value.len > fuzz_max_value) @compileError("seed field value is too long");
+            len += 1 + field.name.len + 1 + field.value.len;
+        }
+        if (len > fuzz_input_len) @compileError("seed field list is longer than the target reads");
+        break :blk len;
+    };
+    const body = comptime blk: {
+        var bytes: [body_len]u8 = undefined;
+        var at: usize = 0;
+        for (fields) |field| {
+            bytes[at] = @intCast(field.name.len);
+            at += 1;
+            @memcpy(bytes[at..][0..field.name.len], field.name);
+            at += field.name.len;
+            bytes[at] = @intCast(field.value.len);
+            at += 1;
+            @memcpy(bytes[at..][0..field.value.len], field.value);
+            at += field.value.len;
+        }
+        break :blk bytes;
+    };
+    return comptime blk: {
+        var prefixed: [4 + body_len]u8 = undefined;
+        mem.writeInt(u32, prefixed[0..4], @intCast(body_len), .little);
+        @memcpy(prefixed[4..], &body);
+        const entry = prefixed;
+        break :blk &entry;
+    };
+}
+
+const FieldList = struct {
+    items: []Header,
+    /// The last byte of the input that became a field. A truncated tail is
+    /// not consumed, so this never runs past the input.
+    consumed: usize,
+};
+
+/// Split an encoded fuzz input into field lines, borrowing the caller's
+/// storage. A list that runs out of storage, that names a length past the
+/// input, or that stops mid-field ends where the last complete field ends.
+fn splitFields(
+    input: []const u8,
+    name_bytes: []u8,
+    value_bytes: []u8,
+    items: []Header,
+) FieldList {
+    var at: usize = 0;
+    var count: usize = 0;
+    var consumed: usize = 0;
+    while (count < items.len and at < input.len) {
+        const name_len: usize = input[at];
+        at += 1;
+        if (name_len > fuzz_max_name or input.len - at < name_len) break;
+        const name_start = count * fuzz_max_name;
+        @memcpy(name_bytes[name_start..][0..name_len], input[at..][0..name_len]);
+        at += name_len;
+
+        if (at == input.len) break;
+        const value_len: usize = input[at];
+        at += 1;
+        if (value_len > fuzz_max_value or input.len - at < value_len) break;
+        const value_start = count * fuzz_max_value;
+        @memcpy(value_bytes[value_start..][0..value_len], input[at..][0..value_len]);
+        at += value_len;
+
+        items[count] = .{
+            .name = name_bytes[name_start..][0..name_len],
+            .value = value_bytes[value_start..][0..value_len],
+        };
+        count += 1;
+        consumed = at;
+    }
+    return .{ .items = items[0..count], .consumed = consumed };
+}
+
+/// The structural facts a parse must agree with, read from the field list
+/// alone. Nothing here validates a value; it records where the pseudo-headers
+/// end, which ones appeared, and whether the order or a duplicate broke them.
+const Model = struct {
+    /// The index of the first regular field, or the field count when every
+    /// field is a pseudo-header. `RequestHead.headers` starts here.
+    split: usize,
+    method: ?[]const u8 = null,
+    scheme: ?[]const u8 = null,
+    authority: ?[]const u8 = null,
+    path: ?[]const u8 = null,
+    protocol: ?[]const u8 = null,
+    host: ?[]const u8 = null,
+    second_host: bool = false,
+    duplicate_pseudo: bool = false,
+    pseudo_after_field: bool = false,
+    unknown_pseudo: bool = false,
+    /// A request has no `:status`. The production parser rejects it as an
+    /// unknown pseudo-header for this direction, so a successful parse must
+    /// never see one.
+    request_status: bool = false,
+
+    fn of(fields: []const Header) Model {
+        var seen: [6]?[]const u8 = @splat(null);
+        var model: Model = .{ .split = fields.len };
+        for (fields, 0..) |field, index| {
+            if (field.name.len != 0 and field.name[0] == ':') {
+                if (model.split != fields.len) model.pseudo_after_field = true;
+                const pseudo = Pseudo.fromString(field.name) catch {
+                    model.unknown_pseudo = true;
+                    continue;
+                };
+                if (pseudo == Pseudo.@":status") model.request_status = true;
+                const slot = &seen[@backingInt(pseudo)];
+                if (slot.* != null) model.duplicate_pseudo = true;
+                slot.* = field.value;
+                continue;
+            }
+            if (model.split == fields.len) model.split = index;
+            if (mem.eql(u8, field.name, "host")) {
+                if (model.host == null) {
+                    model.host = field.value;
+                } else {
+                    model.second_host = true;
+                }
+            }
+        }
+        model.method = seen[@backingInt(Pseudo.@":method")];
+        model.scheme = seen[@backingInt(Pseudo.@":scheme")];
+        model.authority = seen[@backingInt(Pseudo.@":authority")];
+        model.path = seen[@backingInt(Pseudo.@":path")];
+        model.protocol = seen[@backingInt(Pseudo.@":protocol")];
+        return model;
+    }
+};
+
+test "fuzz request heads against a bounded model" {
+    try testing.fuzz({}, struct {
+        fn run(_: void, smith: *testing.Smith) anyerror!void {
+            var buf: [fuzz_input_len]u8 = undefined;
+            const input = buf[0..smith.slice(&buf)];
+
+            var name_bytes: [fuzz_max_fields * fuzz_max_name]u8 = undefined;
+            var value_bytes: [fuzz_max_fields * fuzz_max_value]u8 = undefined;
+            var items: [fuzz_max_fields]Header = undefined;
+            const list = splitFields(input, &name_bytes, &value_bytes, &items);
+            const fields = list.items;
+            const want = Model.of(fields);
+
+            // The split consumed at most the input it was given, and every
+            // field the parse sees is one of those consumed bytes.
+            try testing.expect(list.consumed <= input.len);
+            try testing.expect(fields.len <= fuzz_max_fields);
+
+            const head = request(.{ .items = fields }) catch |err| {
+                // A rejection is a pure answer about this list: the same bytes
+                // fail the same way, and a valid request still parses after.
+                try testing.expectError(err, request(.{ .items = fields }));
+                const valid = [_]Header{
+                    .{ .name = ":method", .value = "GET" },
+                    .{ .name = ":scheme", .value = "https" },
+                    .{ .name = ":authority", .value = "example.com" },
+                    .{ .name = ":path", .value = "/" },
+                };
+                const again = try request(.{ .items = &valid });
+                try testing.expectEqual(Method.GET, again.method);
+                return;
+            };
+
+            // A successful parse accepted the whole list: no ordering
+            // violation, no duplicate pseudo-header, no unknown one, and no
+            // second Host.
+            try testing.expect(!want.pseudo_after_field);
+            try testing.expect(!want.duplicate_pseudo);
+            try testing.expect(!want.unknown_pseudo);
+            try testing.expect(!want.request_status);
+            try testing.expect(!want.second_host);
+            try testing.expect(want.method != null);
+
+            // Every field is either a pseudo-header or in `headers`, in wire
+            // order, and `headers` never carries a pseudo-header.
+            try testing.expectEqual(fields.len, want.split + head.headers.items.len);
+            for (head.headers.items, fields[want.split..]) |got, item| {
+                try testing.expectEqualStrings(item.name, got.name);
+                try testing.expectEqualStrings(item.value, got.value);
+                try testing.expect(got.name.len != 0);
+                try testing.expect(got.name[0] != ':');
+                try testing.expect(within(&name_bytes, got.name));
+                try testing.expect(within(&value_bytes, got.value));
+            }
+
+            // The method keeps the wire token, and each slice field is the one
+            // the input carried, borrowed from the split, never invented.
+            try testing.expectEqualStrings(want.method.?, head.method.token());
+            inline for (.{
+                .{ want.scheme, head.scheme },
+                .{ want.authority, head.authority },
+                .{ want.path, head.path },
+                .{ want.protocol, head.protocol },
+            }) |pair| {
+                try testing.expect((pair[0] == null) == (pair[1] == null));
+                if (pair[1]) |value| try testing.expect(within(&value_bytes, value));
+                if (pair[0]) |value| try testing.expectEqualStrings(value, pair[1].?);
+            }
+
+            // The request shape the version depends on: CONNECT carries an
+            // authority and omits scheme and path unless `:protocol` makes it
+            // extended, every other method carries all three, and an http or
+            // https scheme settles on a non-empty authority with no userinfo.
+            if (mem.eql(u8, want.method.?, "CONNECT")) {
+                try testing.expect(head.authority != null);
+                if (head.protocol != null) {
+                    try testing.expect(head.scheme != null and head.path != null);
+                } else {
+                    try testing.expect(head.scheme == null and head.path == null);
+                }
+            } else {
+                try testing.expect(head.protocol == null);
+                try testing.expect(head.scheme != null and head.path != null);
+            }
+            if (head.path) |path| {
+                try testing.expect(path[0] == '/' or
+                    (head.method == .OPTIONS and mem.eql(u8, path, "*")));
+            }
+            if (want.authority != null and want.host != null) {
+                try testing.expectEqualStrings(want.authority.?, want.host.?);
+            }
+            if (head.scheme) |scheme| {
+                if (field_section.isHttpScheme(scheme)) {
+                    try testing.expect(head.authority != null or want.host != null);
+                    const effective = head.authority orelse want.host.?;
+                    try testing.expect(effective.len != 0);
+                    try testing.expect(mem.findScalar(u8, effective, '@') == null);
+                }
+            }
+        }
+    }.run, .{
+        .corpus = &.{
+            // The request the tests above accept, and the Host forms.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = ":path", .value = "/index.html" },
+                .{ .name = "user-agent", .value = "test/1.0" },
+            }),
+            // An otherwise valid request carrying `:status`. A request has no
+            // `:status`, so the parser must reject it; a parser that accepts it
+            // must fail the success assertions rather than pass quietly.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = ":status", .value = "200" },
+                .{ .name = ":path", .value = "/" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = "host", .value = "example.com" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = "host", .value = "example.com" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = "host", .value = "other.example" },
+            }),
+            // Neither :authority nor Host, an empty Host, and a repeated one.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = "host", .value = "" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = "host", .value = "a.example" },
+                .{ .name = "host", .value = "b.example" },
+            }),
+            // A scheme without a mandatory authority, and userinfo in one.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "ftp" },
+                .{ .name = ":path", .value = "/" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = ":authority", .value = "user@example.com" },
+            }),
+            // CONNECT, plain and extended, and the rules around them.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "CONNECT" },
+                .{ .name = ":authority", .value = "example.com:443" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "CONNECT" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":authority", .value = "example.com:443" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "CONNECT" },
+                .{ .name = ":protocol", .value = "websocket" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/chat" },
+                .{ .name = ":authority", .value = "example.com" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":protocol", .value = "websocket" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = ":authority", .value = "example.com" },
+            }),
+            // Order, duplication, direction, and an unknown pseudo-header.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = "x-first", .value = "v" },
+                .{ .name = ":authority", .value = "example.com" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":method", .value = "POST" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = ":authority", .value = "example.com" },
+            }),
+            seedBytes(&.{.{ .name = ":status", .value = "200" }}),
+            // An uppercase name, an empty one, and the forbidden fields.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = "X-Upper", .value = "v" },
+            }),
+            seedBytes(&.{.{ .name = "", .value = "v" }}),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = "connection", .value = "close" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = "te", .value = "gzip" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = "te", .value = "trailers" },
+            }),
+            // NUL and control bytes in a value, and edge whitespace.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = "x-check", .value = "a\x00b" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = "x-check", .value = "\x01" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "/" },
+                .{ .name = ":authority", .value = "example.com" },
+                .{ .name = "x-check", .value = " v" },
+            }),
+            // The asterisk path form, allowed and not.
+            seedBytes(&.{
+                .{ .name = ":method", .value = "OPTIONS" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "*" },
+                .{ .name = ":authority", .value = "example.com" },
+            }),
+            seedBytes(&.{
+                .{ .name = ":method", .value = "GET" },
+                .{ .name = ":scheme", .value = "https" },
+                .{ .name = ":path", .value = "*" },
+                .{ .name = ":authority", .value = "example.com" },
+            }),
+        },
+    });
+}
+
+fn within(outer: []const u8, inner: []const u8) bool {
+    const base = @intFromPtr(outer.ptr);
+    const start = @intFromPtr(inner.ptr);
+    return start >= base and start + inner.len <= base + outer.len;
+}
