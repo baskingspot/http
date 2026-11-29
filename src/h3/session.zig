@@ -1333,6 +1333,35 @@ test "a payload split across two receives keeps its prefix" {
     try testing.expect(request.end_stream);
 }
 
+test "a zero insert count increment on the peer decoder stream closes the connection" {
+    var client = try Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = 2,
+        .decoder_stream = 6,
+    });
+    defer client.deinit(testing.allocator);
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+
+    // Settings first: the session holds other streams until it has them.
+    try initSettings(testing.allocator, &client, &server);
+
+    // The client's decoder stream already carried its type byte. An Insert
+    // Count Increment of zero is a decoder stream error (RFC 9204 §4.4.3).
+    _ = server.receive(testing.allocator, 6, &.{0x00}, false);
+
+    try testing.expect(server.isClosed());
+    const event = (try server.nextEvent(testing.allocator)).?;
+    try testing.expectEqual(
+        error_code.Code.qpack_decoder_stream_error,
+        event.connection_error.code,
+    );
+}
+
 /// Drain one write from `from` into `to`, requiring full consumption.
 fn pumpOne(allocator: Allocator, from: *Session, to: *Session) !void {
     const action = from.nextAction().?;
