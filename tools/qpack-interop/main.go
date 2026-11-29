@@ -10,7 +10,7 @@
 // and nothing else.
 //
 // The dynamic-table cases and their encoder-stream instructions come from
-// ls-qpack, through pylsqpack, in dynamic.py. RFC 9204 Appendix B.2 through B.4
+// ls-qpack 2.6.2, through pylsqpack 0.3.24, in dynamic.py. RFC 9204 Appendix B.2 through B.4
 // supplies the Duplicate instruction, which neither encoder produced for these
 // sequences: ls-qpack's duplicate heuristic only fires for an entry that is
 // about to be evicted, and it did not fire here.
@@ -318,7 +318,7 @@ func sourceName(s source) string {
 	case fromQuicGo:
 		return "quic-go-v0.6.0"
 	case fromLsQpack:
-		return "ls-qpack-0.3.24"
+		return "pylsqpack-0.3.24"
 	default:
 		return "rfc9204-appendix-b"
 	}
@@ -480,7 +480,7 @@ const comment = `# QPACK interop fixture.
 # Sources:
 #
 #   quic-go-v0.6.0       github.com/quic-go/qpack's encoder
-#   ls-qpack-0.3.24      ls-qpack's dynamic encoder, through pylsqpack
+#   pylsqpack-0.3.24     ls-qpack 2.6.2's dynamic encoder, through pylsqpack
 #   rfc9204-appendix-b   RFC 9204 Appendix B.2 through B.4, verbatim
 #
 # quic-go's qpack has no dynamic table. Its encoder writes field sections and

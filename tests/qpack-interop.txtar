@@ -17,7 +17,7 @@
 # Sources:
 #
 #   quic-go-v0.6.0       github.com/quic-go/qpack's encoder
-#   ls-qpack-0.3.24      ls-qpack's dynamic encoder, through pylsqpack
+#   pylsqpack-0.3.24     ls-qpack 2.6.2's dynamic encoder, through pylsqpack
 #   rfc9204-appendix-b   RFC 9204 Appendix B.2 through B.4, verbatim
 #
 # quic-go's qpack has no dynamic table. Its encoder writes field sections and
@@ -167,7 +167,7 @@ accept-encoding: gzip
 00005f10839bd9ab5f10839bd9abd1d1
 
 -- insert.source --
-ls-qpack-0.3.24
+pylsqpack-0.3.24
 -- insert.encoder_stream --
 3fe11f
 -- insert.wire --
@@ -192,7 +192,7 @@ aeba0bc8b1e632586d975765cfdf2ef2
 b128316a4f841d15ce3f
 
 -- reference.source --
-ls-qpack-0.3.24
+pylsqpack-0.3.24
 -- reference.encoder_stream --
 c08cf1e3c2e5f23a6ba0ab90f4ffff20
 a7d07f66a281b0dae053fafc087ed4ce
@@ -217,7 +217,7 @@ f4ff5185610521ea935f50a7d07f66a2
 5765cfdf2ef2b128316a4f841d15ce3f
 
 -- name-reference.source --
-ls-qpack-0.3.24
+pylsqpack-0.3.24
 -- name-reference.wire --
 0400d4d782518562dae838e440838ca9
 1f5f1d901d75d0620d263d4c1c892a56
@@ -236,7 +236,7 @@ f4ff518562dae838e42ef2b128316a4f
 892a56426c28e9
 
 -- after-eviction.source --
-ls-qpack-0.3.24
+pylsqpack-0.3.24
 -- after-eviction.encoder_stream --
 3fe101
 -- after-eviction.wire --
