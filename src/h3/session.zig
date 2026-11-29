@@ -1428,6 +1428,37 @@ test "an unknown control-stream frame is ignored, not buffered" {
     try testing.expect(try server.nextEvent(testing.allocator) == null);
 }
 
+test "a frame header at a read boundary keeps its payload" {
+    var client = try Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = 2,
+        .decoder_stream = 6,
+    });
+    defer client.deinit(testing.allocator);
+
+    // The server's control stream: its type byte, then SETTINGS.
+    _ = client.receive(testing.allocator, 3, &.{0x00}, false);
+    _ = client.receive(testing.allocator, 3, &.{ 0x04, 0x00 }, false);
+    _ = try client.nextEvent(testing.allocator);
+
+    // A GOAWAY whose two-byte header is one read and whose payload is the next.
+    // If the payload were skipped as part of the header, this frame would not
+    // parse and no connection is refused.
+    _ = client.receive(testing.allocator, 3, &.{ 0x07, 0x01 }, false);
+    _ = client.receive(testing.allocator, 3, &.{0x00}, false);
+
+    const fields = [_]Header{
+        .{ .name = ":method", .value = "GET" },
+        .{ .name = ":scheme", .value = "https" },
+        .{ .name = ":authority", .value = "example.com" },
+        .{ .name = ":path", .value = "/" },
+    };
+    try testing.expectError(
+        error.ConnectionClosed,
+        client.submitRequest(testing.allocator, 0, &fields, true),
+    );
+}
+
 /// Drain one write from `from` into `to`, requiring full consumption.
 fn pumpOne(allocator: Allocator, from: *Session, to: *Session) !void {
     const action = from.nextAction().?;
