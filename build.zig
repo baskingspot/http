@@ -131,6 +131,32 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run_h3_quic.step);
     }
 
+    // The HTTP/3 client driver against the server driver over loopback.
+    {
+        const h3_client_mod = b.createModule(.{
+            .root_source_file = b.path("tests/h3_quic_client.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "http", .module = mod },
+                .{ .name = "quic-io", .module = quic_dep.module("quic-io") },
+            },
+        });
+        h3_client_mod.addAnonymousImport("tls_server_crt", .{
+            .root_source_file = tls_dep.path("tests/fixtures/server.crt"),
+        });
+        h3_client_mod.addAnonymousImport("tls_server_key", .{
+            .root_source_file = tls_dep.path("tests/fixtures/server.key"),
+        });
+        const h3_client_tests = b.addTest(.{
+            .root_module = h3_client_mod,
+            .test_runner = test_runner,
+        });
+        const run_h3_client = b.addRunArtifact(h3_client_tests);
+        run_h3_client.addPassthruArgs();
+        test_step.dependOn(&run_h3_client.step);
+    }
+
     {
         const dep = tls_dep;
         // A consumer using `http.tls` through the module name, the way grpc

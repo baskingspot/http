@@ -11,6 +11,10 @@ All notable changes to http are recorded here. The format follows
   session, so the dynamic encoder added below is reachable from `Engine`. The
   server previously initialized without `encoder_stream`, which left the encoder
   nowhere to write and the dynamic table unused.
+- `http.h3.engine.quic_client.Client(limits)`: the HTTP/3 client over
+  `quic-io`. The client opens all three local unidirectional streams and owns
+  complete response bytes. `Connection.request` serializes requests and
+  rejects an oversized body with `error.ResponseTooLarge`.
 - `qpack.Encoder.initDynamic` adds the QPACK dynamic table and encoder-stream
   instructions. The encoder references an entry only after the peer's decoder
   acknowledges it, so a field section never blocks. `h3.Session` opens the
