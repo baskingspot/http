@@ -203,6 +203,8 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
 
             /// Compose `respondStream`, `writeAll`, and `end`. The streaming
             /// primitive owns the wire format; this adds no second path.
+            /// A body larger than the QUIC send ring is split into bounded
+            /// DATA frames and written as acknowledgments free storage.
             pub fn respond(
                 self: *Exchange,
                 status: Status,
