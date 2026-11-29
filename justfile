@@ -20,6 +20,17 @@ fixture:
     cd tools/hpack-interop && go run . > ../../tests/hpack-interop.txtar.tmp
     mv tests/hpack-interop.txtar.tmp tests/hpack-interop.txtar
 
+# The generator needs pylsqpack, ls-qpack's Python binding, which the dev shell
+# does not carry. flake.lock pins nixpkgs, so its version is pinned too.
+[doc("Regenerate the QPACK interop fixture from quic-go/qpack, ls-qpack, and RFC 9204 Appendix B. Needs the network on the first run")]
+[group("test")]
+fixture-qpack:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    rev=$(nix eval --raw --impure --expr '(builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.nixpkgs.locked.rev')
+    nix shell --impure --expr "let p = builtins.getFlake \"github:NixOS/nixpkgs/$rev\"; in p.legacyPackages.\${builtins.currentSystem}.python3.withPackages (ps: [ ps.aioquic ])" -c go -C tools/qpack-interop run . -root "$PWD" > tests/qpack-interop.txtar.tmp
+    mv tests/qpack-interop.txtar.tmp tests/qpack-interop.txtar
+
 [doc("Run the fuzzer with an iteration budget, for example `just fuzz 50M`. Uses the built-in test runner, which testingx does not replace in fuzz mode. ReleaseSafe keeps the loop on optimized code with the safety checks on")]
 [group("test")]
 fuzz LIMIT="10M":
@@ -152,7 +163,7 @@ load *ARGS:
 lint:
     ziglint-0-17
     baskingspot-lint src
-    zig fmt --check src tests bench examples build.zig build.zig.zon
+    zig fmt --check src tests bench examples tools build.zig build.zig.zon
     nix fmt -- --ci
     oxfmt --check .oxfmtrc.jsonc README.md AGENTS.md docs/content docs/config.toml .github
     actionlint
@@ -163,7 +174,7 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
-    zig fmt src tests bench examples build.zig build.zig.zon
+    zig fmt src tests bench examples tools build.zig build.zig.zon
     nix fmt
     oxfmt .oxfmtrc.jsonc README.md AGENTS.md docs/content docs/config.toml .github
     just --fmt

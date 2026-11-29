@@ -138,6 +138,10 @@ pub const ApplyError = error{
 /// the current insert count. The referenced name or duplicate is copied into
 /// `scratch` before the insert, because the insert can evict the entry it came
 /// from (RFC 9204 §3.2.2).
+///
+/// The copy lives at the end of `scratch`; `parse` writes an instruction's
+/// strings at the start. One buffer can therefore serve both calls, as long as
+/// it holds the parsed value and the referenced name together.
 pub fn apply(instruction: Instruction, table: *DynamicTable, scratch: []u8) ApplyError!void {
     switch (instruction) {
         .set_capacity => |capacity| {
@@ -151,9 +155,15 @@ pub fn apply(instruction: Instruction, table: *DynamicTable, scratch: []u8) Appl
                 table.getRelative(ref.index, table.insert_count) orelse
                     return error.InvalidIndex;
 
+            // The copy goes at the back of `scratch`, because `parse` writes
+            // the instruction's value at the front of the buffer it was given.
+            // Copying to the front would overwrite the value whenever a caller
+            // passed one buffer to both calls, which is the obvious thing to
+            // do. The two fit when the buffer holds both.
             if (entry.name.len > scratch.len) return error.NoSpace;
-            @memcpy(scratch[0..entry.name.len], entry.name);
-            try table.insert(scratch[0..entry.name.len], ref.value);
+            const copy = scratch[scratch.len - entry.name.len ..];
+            @memcpy(copy, entry.name);
+            try table.insert(copy, ref.value);
         },
         .insert_literal => |literal| try table.insert(literal.name, literal.value),
         .duplicate => |index| {
@@ -339,14 +349,14 @@ test "applying the Appendix B.2 instructions fills the table" {
         'h',
     };
     var cursor: Cursor = .init(&bytes);
-    var out: [64]u8 = undefined;
     var memory: TableStorage.Buffer(220) = undefined;
     var table = DynamicTable.init(try TableStorage.initBuffer(&memory, 220));
-    var scratch: [64]u8 = undefined;
+    // One buffer for both calls, which is the shape a caller reaches for.
+    var buffer: [64]u8 = undefined;
 
-    try apply(try parse(&cursor, &out), &table, &scratch);
-    try apply(try parse(&cursor, &out), &table, &scratch);
-    try apply(try parse(&cursor, &out), &table, &scratch);
+    try apply(try parse(&cursor, &buffer), &table, &buffer);
+    try apply(try parse(&cursor, &buffer), &table, &buffer);
+    try apply(try parse(&cursor, &buffer), &table, &buffer);
     try testing.expect(cursor.atEnd());
 
     try testing.expectEqual(@as(u64, 2), table.insert_count);
@@ -354,6 +364,27 @@ test "applying the Appendix B.2 instructions fills the table" {
     try testing.expectEqualStrings("www.example.com", table.get(0).?.value);
     try testing.expectEqualStrings(":path", table.get(1).?.name);
     try testing.expectEqualStrings("/sample/path", table.get(1).?.value);
+}
+
+test "one buffer serves parse and apply" {
+    var memory: TableStorage.Buffer(220) = undefined;
+    var table = DynamicTable.init(try TableStorage.initBuffer(&memory, 220));
+    try table.setCapacity(220);
+
+    // :authority=www.example.com. The value `parse` writes at the front of the
+    // buffer must survive the name `apply` copies out of the static table.
+    const bytes = [_]u8{
+        0xc0, 0x0f, 'w', 'w', 'w', '.', 'e',
+        'x',  'a',  'm', 'p', 'l', 'e', '.',
+        'c',  'o',  'm',
+    };
+    var buffer: [64]u8 = undefined;
+    var cursor: Cursor = .init(&bytes);
+    try apply(try parse(&cursor, &buffer), &table, &buffer);
+
+    try testing.expectEqual(@as(u64, 1), table.insert_count);
+    try testing.expectEqualStrings(":authority", table.get(0).?.name);
+    try testing.expectEqualStrings("www.example.com", table.get(0).?.value);
 }
 
 test "a name reference survives the eviction its insert causes" {
