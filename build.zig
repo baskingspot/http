@@ -197,6 +197,45 @@ pub fn build(b: *std.Build) void {
         const run_interop = b.addRunArtifact(interop_tests);
         run_interop.addPassthruArgs();
         test_step.dependOn(&run_interop.step);
+
+        // The QPACK fixture, same shape: a txtar archive read at comptime with
+        // testingx.
+        const qpack_interop_mod = b.addModule("http-qpack-interop-tests", .{
+            .root_source_file = b.path("tests/qpack_interop.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "http", .module = mod },
+                .{ .name = "testingx", .module = dep.module("testingx") },
+            },
+        });
+        const qpack_interop_tests = b.addTest(.{
+            .root_module = qpack_interop_mod,
+            .test_runner = test_runner,
+        });
+        const run_qpack_interop = b.addRunArtifact(qpack_interop_tests);
+        run_qpack_interop.addPassthruArgs();
+        test_step.dependOn(&run_qpack_interop.step);
+    }
+
+    // The QPACK interop fixture's second half: our encoder's blocks for the
+    // cases tools/qpack-interop generates, so a foreign decoder can read them
+    // at generation time. A tool, not a test: the fixture is committed.
+    {
+        const cases_mod = b.createModule(.{
+            .root_source_file = b.path("tools/qpack-interop/cases.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "http", .module = mod }},
+        });
+        const cases = b.addExecutable(.{
+            .name = "qpack-fixture-cases",
+            .root_module = cases_mod,
+        });
+        const run_cases = b.addRunArtifact(cases);
+        run_cases.addPassthruArgs();
+        b.step("qpack-fixture-cases", "Encode the QPACK interop cases with our encoder")
+            .dependOn(&run_cases.step);
     }
 
     // The picohttpparser case table. It lives outside the package for the same

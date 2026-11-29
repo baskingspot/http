@@ -1,0 +1,253 @@
+# QPACK interop fixture.
+#
+# Each case is one field section on a connection:
+#
+#   NAME.source          who produced NAME.wire
+#   NAME.encoder_stream  the encoder-stream bytes this case adds, in order
+#   NAME.wire            the field section, hex
+#   NAME.fields          the fields it decodes to, one "name: value" per line
+#   NAME.ours            this package's static-only encoder output for those
+#                        fields; both foreign decoders read it back when the
+#                        fixture is generated
+#
+# A "connection-N.max_capacity" section starts a new decoder, with the largest
+# dynamic table size in bytes. The cases after it share one table, in order,
+# until the next such section.
+#
+# Sources:
+#
+#   quic-go-v0.6.0       github.com/quic-go/qpack's encoder
+#   ls-qpack-0.3.24      ls-qpack's dynamic encoder, through pylsqpack
+#   rfc9204-appendix-b   RFC 9204 Appendix B.2 through B.4, verbatim
+#
+# quic-go's qpack has no dynamic table. Its encoder writes field sections and
+# nothing else: there is no encoder stream to expose. Its decoder rejects every
+# dynamic reference. Its cases are therefore static-table and literal
+# encodings. ls-qpack supplies the dynamic-table cases and their encoder
+# instructions. Its duplicate heuristic needs an entry that is about to be
+# evicted and did not fire for these sequences, so the Duplicate instruction
+# comes from the RFC's Appendix B.4 stream.
+#
+# This is an interop fixture, not the specification. RFC 9204 Appendix B is the
+# conformance set. Regenerate with: just qpack-fixture
+
+-- connection-1.max_capacity --
+220
+
+-- rfc9204-b4-duplicate.source --
+rfc9204-appendix-b
+-- rfc9204-b4-duplicate.encoder_stream --
+3fbd01c00f7777772e6578616d706c65
+2e636f6dc10c2f73616d706c652f7061
+74684a637573746f6d2d6b65790c6375
+73746f6d2d76616c756502
+-- rfc9204-b4-duplicate.wire --
+050080c181
+-- rfc9204-b4-duplicate.fields --
+:authority: www.example.com
+:path: /
+custom-key: custom-value
+-- rfc9204-b4-duplicate.ours --
+0000508cf1e3c2e5f23a6ba0ab90f4ff
+c12f0125a849e95ba97d7f8925a849e9
+5bb8e8b4bf
+
+-- connection-2.max_capacity --
+4096
+
+-- request.source --
+quic-go-v0.6.0
+-- request.wire --
+0000d1d7c1508cf1e3c2e5f23a6ba0ab
+90f4ff5f50a7d07f66a281b0dae053fa
+fc087ed4ce6aadf2a7979c89c6bfb521
+aeba0bc8b1e632586d975765cf5f0eb0
+497ca589d34d1f43aeba0c41a4c7a98f
+33a69a3fdf9a68fa1d75d0620d263d4c
+79a68fbed00177febe58f9fbed00177b
+df
+-- request.fields --
+:method: GET
+:scheme: https
+:path: /
+:authority: www.example.com
+user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36
+accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8
+accept-encoding: gzip, deflate, br
+-- request.ours --
+0000d1d7c1508cf1e3c2e5f23a6ba0ab
+90f4ff5f50a7d07f66a281b0dae053fa
+fc087ed4ce6aadf2a7979c89c6bfb521
+aeba0bc8b1e632586d975765cf5f0eb0
+497ca589d34d1f43aeba0c41a4c7a98f
+33a69a3fdf9a68fa1d75d0620d263d4c
+79a68fbed00177febe58f9fbed00177b
+df
+
+-- response.source --
+quic-go-v0.6.0
+-- response.wire --
+0000d95f1d961d75d0620d263d4c7441
+eafb50938ec415305a99567b54830899
+6b5696d07abe941054d444a820059504
+0b8166e082a62d1bff5e901c01fb5358
+d33c0c7da98d29af55547a5e938e017d
+a9ac699e063ed4dc3a4bb8c92c19c7e7
+5f158eaec3771a4bf4a523f2b0e62c0e
+03
+-- response.fields --
+:status: 200
+content-type: application/json; charset=utf-8
+content-length: 1234
+date: Mon, 21 Oct 2013 20:13:21 GMT
+set-cookie: a=1; Path=/; HttpOnly
+set-cookie: b=2; Path=/; SameSite=Lax
+cache-control: private, max-age=60
+-- response.ours --
+0000d95f1d961d75d0620d263d4c7441
+eafb50938ec415305a99567b54830899
+6b5696d07abe941054d444a820059504
+0b8166e082a62d1bff5e901c01fb5358
+d33c0c7da98d29af55547a5e938e017d
+a9ac699e063ed4dc3a4bb8c92c19c7e7
+5f158eaec3771a4bf4a523f2b0e62c0e
+03
+
+-- literals.source --
+quic-go-v0.6.0
+-- literals.wire --
+00002f02f2b585ed6950958d27970044
+cb4db8ebcf8e324859401132d36e3af3
+e38c92165f51a362c2a0f6d842a18100
+4e3010b02798324b4a3fcac7316017c2
+0f626090a8216a90d54d2df2b507aa6f
+ff2618c6318c6318c6318c6318c6318c
+6318c6318c6318c6318c6318c6318c63
+18c6318c6318c6318c6318c6318c6318
+c6318c6318c6318c6318c6318c6318c6
+318c6318c6318c6318c6318c6318c631
+8c6318c6318c6318c6318c6318c6318c
+6318c6318c6318c6318c6318c6318c63
+18c6318c6318c6318c6318c6318c6318
+c6318c6318c6318c6318c6318c6318c6
+318c6318c6318c6318c6318c6318c631
+8c6318c6318c63
+-- literals.fields --
+x-request-id: 0123456789abcdef0123456789abcdef
+:path: /resources/2026/11/28/items?page=2&sort=descending
+x-long: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+-- literals.ours --
+00002f02f2b585ed6950958d27970044
+cb4db8ebcf8e324859401132d36e3af3
+e38c92165f51a362c2a0f6d842a18100
+4e3010b02798324b4a3fcac7316017c2
+0f626090a8216a90d54d2df2b507aa6f
+ff2618c6318c6318c6318c6318c6318c
+6318c6318c6318c6318c6318c6318c63
+18c6318c6318c6318c6318c6318c6318
+c6318c6318c6318c6318c6318c6318c6
+318c6318c6318c6318c6318c6318c631
+8c6318c6318c6318c6318c6318c6318c
+6318c6318c6318c6318c6318c6318c63
+18c6318c6318c6318c6318c6318c6318
+c6318c6318c6318c6318c6318c6318c6
+318c6318c6318c6318c6318c6318c631
+8c6318c6318c63
+
+-- repeated.source --
+quic-go-v0.6.0
+-- repeated.wire --
+00005f10839bd9ab5f10839bd9abd1d1
+-- repeated.fields --
+accept-encoding: gzip
+accept-encoding: gzip
+:method: GET
+:method: GET
+-- repeated.ours --
+00005f10839bd9ab5f10839bd9abd1d1
+
+-- insert.source --
+ls-qpack-0.3.24
+-- insert.encoder_stream --
+3fe11f
+-- insert.wire --
+0000d1d7508cf1e3c2e5f23a6ba0ab90
+f4ffc15f50a7d07f66a281b0dae053fa
+fc087ed4ce6aadf2a7979c89c6bfb521
+aeba0bc8b1e632586d975765cfdf2ef2
+b128316a4f841d15ce3f
+-- insert.fields --
+:method: GET
+:scheme: https
+:authority: www.example.com
+:path: /
+user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36
+accept-encoding: gzip, deflate, br
+x-client: alpha
+-- insert.ours --
+0000d1d7508cf1e3c2e5f23a6ba0ab90
+f4ffc15f50a7d07f66a281b0dae053fa
+fc087ed4ce6aadf2a7979c89c6bfb521
+aeba0bc8b1e632586d975765cfdf2ef2
+b128316a4f841d15ce3f
+
+-- reference.source --
+ls-qpack-0.3.24
+-- reference.encoder_stream --
+c08cf1e3c2e5f23a6ba0ab90f4ffff20
+a7d07f66a281b0dae053fafc087ed4ce
+6aadf2a7979c89c6bfb521aeba0bc8b1
+e632586d975765cf66f2b128316a4f84
+1d15ce3f
+-- reference.wire --
+0482d1d7105185610521ea9311df12
+-- reference.fields --
+:method: GET
+:scheme: https
+:authority: www.example.com
+:path: /second
+user-agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36
+accept-encoding: gzip, deflate, br
+x-client: alpha
+-- reference.ours --
+0000d1d7508cf1e3c2e5f23a6ba0ab90
+f4ff5185610521ea935f50a7d07f66a2
+81b0dae053fafc087ed4ce6aadf2a797
+9c89c6bfb521aeba0bc8b1e632586d97
+5765cfdf2ef2b128316a4f841d15ce3f
+
+-- name-reference.source --
+ls-qpack-0.3.24
+-- name-reference.wire --
+0400d4d782518562dae838e440838ca9
+1f5f1d901d75d0620d263d4c1c892a56
+426c28e9
+-- name-reference.fields --
+:method: POST
+:scheme: https
+:authority: www.example.com
+:path: /upload
+x-client: beta
+content-type: application/octet-stream
+-- name-reference.ours --
+0000d4d7508cf1e3c2e5f23a6ba0ab90
+f4ff518562dae838e42ef2b128316a4f
+838ca91f5f1d901d75d0620d263d4c1c
+892a56426c28e9
+
+-- after-eviction.source --
+ls-qpack-0.3.24
+-- after-eviction.encoder_stream --
+3fe101
+-- after-eviction.wire --
+0000d1d7508cf1e3c2e5f23a6ba0ab90
+f4ff518561339ac93fdf
+-- after-eviction.fields --
+:method: GET
+:scheme: https
+:authority: www.example.com
+:path: /third
+accept-encoding: gzip, deflate, br
+-- after-eviction.ours --
+0000d1d7508cf1e3c2e5f23a6ba0ab90
+f4ff518561339ac93fdf
