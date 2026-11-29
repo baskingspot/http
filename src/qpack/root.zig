@@ -5,10 +5,10 @@
 //! share. `static_table` is the RFC's 99 fixed fields; `DynamicTable` is the
 //! per-connection, per-direction table with QPACK's absolute index space.
 //!
-//! `decoder.Decoder` turns one field section into `Header` values, and
-//! `encoder.Encoder` writes a static-only section. The dynamic encoder is the
-//! remaining piece; the instruction streams and the tables are the layer it
-//! will compose.
+//! `decoder.Decoder` turns one field section into `Header` values. `encoder`
+//! writes the static table by default, or the static and dynamic tables when
+//! the caller supplies storage. The dynamic encoder never references an entry
+//! until the peer's decoder stream acknowledges it, so a section never blocks.
 //!
 //! `http.prefix_int` and `http.huffman` are the shared primitives; QPACK adds
 //! `prefix_int.decodeWide` for the 62-bit integers RFC 9204 §4.1.1 requires.

@@ -7,6 +7,12 @@ All notable changes to http are recorded here. The format follows
 
 ### Added
 
+- `qpack.Encoder.initDynamic` adds the QPACK dynamic table and encoder-stream
+  instructions. The encoder references an entry only after the peer's decoder
+  acknowledges it, so a field section never blocks. `h3.Session` opens the
+  encoder stream named in `Options.encoder_stream`, applies the peer's table
+  capacity, and carries the instructions; the decoder stream now feeds Insert
+  Count Increments into the encoder.
 - `http.h3.engine.quic.Engine(limits)`: the HTTP/3 server over `quic-io`.
   `serve` accepts one connection per endpoint, opens the local control and
   QPACK decoder streams, tags every write to its QUIC stream, and dispatches
