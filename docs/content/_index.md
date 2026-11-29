@@ -532,10 +532,9 @@ in the accept backlog instead of being accepted and closed. The listener sets
 `write_chunk_bytes` coalesces a head with the body prefix that fits it and caps
 each send at that size. Zero keeps separate head and body slices.
 `Limits.write_timeout` bounds every unsent part of a buffered response or
-stream. Each successful write restarts it. `Limits.total_timeout` now bounds
-streamed responses, matching the buffered path. Streams previously ignored
-this deadline. The default 30-second total also closes an active long download
-or SSE response.
+stream. Each successful write restarts it. `Limits.total_timeout` bounds
+streamed responses too, matching the buffered path, so the default 30-second
+total also closes an active long download or SSE response.
 
 For a response source, `Limits.stream_idle_timeout` starts at the first
 `Pending` result after every queued byte is sent. Later `Pending` results do not
