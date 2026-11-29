@@ -735,7 +735,36 @@ pub const Session = struct {
     ) Error!void {
         while (true) {
             const chunk = stream.reader.next(cursor) catch |err| switch (err) {
-                error.Incomplete => return,
+                error.Incomplete => {
+                    // §7.1: the declared length is part of the frame, so a
+                    // length this endpoint will not buffer is refused when the
+                    // header is read. Waiting for payload that never comes lets
+                    // a peer hold the connection open for free.
+                    if (stream.reader.header) |header| {
+                        // Only the frames whose payload this session buffers
+                        // have a length worth refusing here: DATA is streamed,
+                        // and an unknown type is ignored however long it
+                        // declares (§7.2.8).
+                        const assembles = switch (header.frame_type) {
+                            .headers => stream.kind != .control,
+                            .settings,
+                            .goaway,
+                            .cancel_push,
+                            .max_push_id,
+                            .push_promise,
+                            => stream.kind == .control,
+                            else => false,
+                        };
+                        const limit: u62 = if (stream.kind == .control)
+                            self.options.max_control_frame
+                        else
+                            self.options.max_in_header_block;
+                        if (assembles and header.length > limit) {
+                            return self.fail(allocator, .excessive_load);
+                        }
+                    }
+                    return;
+                },
                 error.Reserved => return self.fail(allocator, .frame_unexpected),
                 else => return self.fail(allocator, .frame_error),
             };
@@ -1703,6 +1732,36 @@ test "an unknown control-stream frame before SETTINGS is still an error" {
     const event = (try server.nextEvent(testing.allocator)).?;
     try testing.expectEqual(
         error_code.Code.missing_settings,
+        event.connection_error.code,
+    );
+}
+
+test "a control frame that declares more than the limit is refused at the header" {
+    var client = try Session.init(testing.allocator, .{
+        .role = .client,
+        .control_stream = 2,
+        .decoder_stream = 6,
+    });
+    defer client.deinit(testing.allocator);
+    var server = try Session.init(testing.allocator, .{
+        .role = .server,
+        .control_stream = 3,
+        .decoder_stream = 7,
+    });
+    defer server.deinit(testing.allocator);
+
+    try initSettings(testing.allocator, &client, &server);
+
+    // A GOAWAY header declaring a 2^30-byte payload, and none of the payload.
+    // RFC 9114 §7.1: the length is refused when it is read, not after the
+    // peer fails to send it.
+    const header = [_]u8{ 0x07, 0xc0, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00 };
+    _ = server.receive(testing.allocator, 2, &header, false);
+
+    try testing.expect(server.isClosed());
+    const event = (try server.nextEvent(testing.allocator)).?;
+    try testing.expectEqual(
+        error_code.Code.excessive_load,
         event.connection_error.code,
     );
 }
