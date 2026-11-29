@@ -312,11 +312,11 @@ the per-stream send buffer does not reclaim acknowledged space.
 - The dev shell has `curl` 8.23 with ngtcp2 and nghttp3. On 2026-11-23
   `curl --http3` against `examples/http3_server.zig` returned `HTTP/3 200`, an
   18-byte body, and two requests reused one connection (`num_connects` 1 then
-  0). `quic-io`'s endpoint holds one connection's storage, so the example binds
-  one socket for the process, hands each endpoint a duplicate, and serves one
-  connection per endpoint in a loop. Keeping the socket bound matters: a client
-  that connects right after another loses its first datagram when the socket is
-  closed and rebound.
+  0). `quic-io`'s endpoint holds one connection's storage and owns its socket,
+  so the example builds an endpoint per connection in a loop. The socket is
+  closed between connections: a datagram that arrives in the gap is dropped and
+  the peer retransmits. Keeping one socket and demultiplexing several
+  connections belongs in `quic`, not above it.
 - `h3spec` 0.1.15 is not in the dev shell. nixpkgs carries it (as
   `haskellPackages.h3spec`) but cannot build it: its `quic` dependency's
   version bounds do not match any GHC package set, so the attribute is marked
