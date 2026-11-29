@@ -7,6 +7,10 @@ All notable changes to http are recorded here. The format follows
 
 ### Added
 
+- `http.h3.engine.quic_client.Client(limits)`: the HTTP/3 client over
+  `quic-io`. The client opens all three local unidirectional streams and owns
+  complete response bytes. `Connection.request` serializes requests and
+  rejects an oversized body with `error.ResponseTooLarge`.
 - `http.h3.engine.quic.Engine(limits)`: the HTTP/3 server over `quic-io`.
   `serve` accepts one connection per endpoint, opens the local control and
   QPACK decoder streams, tags every write to its QUIC stream, and dispatches
