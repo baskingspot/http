@@ -269,10 +269,17 @@ them.
 | 8 | `h3.Session` | in-memory client and server sessions exchange a request, a response, trailers, a reset, and GOAWAY |
 | 9 | `h3.engine.quic` driver and example | `curl --http3` gets 200 on loopback; the driver imports no tls type and makes no crypto call |
 | 10 | dynamic QPACK encoder | blocked encoder tests and interop pass |
+| 11 | QPACK interop fixture | `tests/qpack-interop.txtar` reads back through our decoder and regenerates offline |
+| 12 | h3spec | every case runs against `examples/http3_server.zig`, and the failures are our bug or a cut feature, named |
+| 13 | `h3.head` fuzz target | the target runs under `just fuzz` and fails when the bounds check is removed |
+| 14 | streaming responses | a body larger than `stream_ring` arrives byte for byte, and a slow reader applies backpressure |
+| 15 | client engine `h3.engine.quic.Client`, and connection reuse above `quic-io` | the loopback test fetches from the server engine, including a body at `max_body_bytes`; a pool accepts N connections, which needs an endpoint per connection or a multi-connection endpoint in `quic` |
 
 Steps 1 through 9 are done as of 2026-11-23. Steps 2 and 3 were independent
 after step 1. Step 8 needs 2, 4, 5, 6, and 7. Step 9 needs 8 and quic#5's
-`Stream.id`, and makes `quic` a dependency of `http` itself.
+`Stream.id`, and makes `quic` a dependency of `http` itself. Steps 10 through 15
+are tracked in `baskingspot/http#32`; step 14 needs a `quic` change first, because
+the per-stream send buffer does not reclaim acknowledged space.
 
 ## Testing
 
