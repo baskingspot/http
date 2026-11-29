@@ -121,20 +121,27 @@ def main():
 
     out = {}
     all_streams = b""
-    for index, case in enumerate(cases):
+    stream_id = 0
+    for case in cases:
         name = case["name"]
+
+        # A fresh decoder with no encoder stream decodes our block: the block
+        # is static-only and names no dynamic entry. Every case is checked,
+        # including the ones quic-go encodes.
+        verify_ours(name, parse_hex(ours[name + ".ours"]), case["fields"])
+
+        if not case["encode"]:
+            continue
+
+        stream_id += 4
         headers = [(field[0].encode(), field[1].encode()) for field in case["fields"]]
-        stream, block = encoder.encode(4 * (index + 1), headers)
+        stream, block = encoder.encode(stream_id, headers)
         all_streams += pending + stream
         out[name] = {
             "encoder_stream": (pending + stream).hex(),
             "wire": block.hex(),
         }
         pending = b""
-
-        # A fresh decoder with no encoder stream decodes our block: the
-        # block is static-only and names no dynamic entry.
-        verify_ours(name, parse_hex(ours[name + ".ours"]), case["fields"])
 
         # The next case starts after a capacity change the encoder initiates,
         # so the fixture carries a Set Dynamic Table Capacity in the middle of
@@ -155,7 +162,8 @@ def main():
         problems.append("no insert with a name reference")
     if capacity_changes < 2:
         problems.append("no capacity change after the first Set Dynamic Table Capacity")
-    if not any(blocks_reference_dynamic(parse_hex(out[case["name"]]["wire"])) for case in cases):
+    encoded = [case for case in cases if case["encode"]]
+    if not any(blocks_reference_dynamic(parse_hex(out[case["name"]]["wire"])) for case in encoded):
         problems.append("no block references a dynamic entry")
     if problems:
         sys.exit("dynamic cases lost coverage: " + "; ".join(problems))
@@ -165,8 +173,8 @@ def main():
         f.write("\n")
 
     print(
-        f"dynamic: {len(cases)} cases, {len(all_streams)} encoder-stream bytes, "
-        f"{len(ops)} instructions {sorted(kinds)}",
+        f"dynamic: {len(encoded)} cases encoded, {len(cases)} checked, "
+        f"{len(all_streams)} encoder-stream bytes, {len(ops)} instructions {sorted(kinds)}",
         file=sys.stderr,
     )
 

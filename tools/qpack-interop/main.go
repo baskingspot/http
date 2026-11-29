@@ -199,7 +199,7 @@ func main() {
 
 	// ls-qpack's dynamic blocks and encoder-stream instructions.
 	dynamicPath := filepath.Join(dir, "dynamic.json")
-	writeDynamicRequest(dynamicPath, all)
+	writePythonRequest(dynamicPath, all)
 	dynamicOut := filepath.Join(dir, "dynamic-out.json")
 	script := filepath.Join(abs, "tools", "qpack-interop", "dynamic.py")
 	run(abs, "python3", script, dynamicPath, oursPath, dynamicOut)
@@ -346,22 +346,25 @@ func writeFields(path string, all []*message) {
 	must(os.WriteFile(path, []byte(b.String()), 0o644), "write fields")
 }
 
-// writeDynamicRequest writes the cases ls-qpack encodes, in order.
-func writeDynamicRequest(path string, all []*message) {
+// writePythonRequest writes every case, in order, with the ones ls-qpack
+// encodes marked. Python checks every `ours` block and encodes only those.
+func writePythonRequest(path string, all []*message) {
 	type request struct {
 		Name   string      `json:"name"`
+		Encode bool        `json:"encode"`
 		Fields [][2]string `json:"fields"`
 	}
 	var out []request
 	for _, m := range all {
-		if m.source != fromLsQpack {
-			continue
-		}
 		var fields [][2]string
 		for _, fld := range m.fields {
 			fields = append(fields, [2]string{fld.name, fld.value})
 		}
-		out = append(out, request{Name: m.name, Fields: fields})
+		out = append(out, request{
+			Name:   m.name,
+			Encode: m.source == fromLsQpack,
+			Fields: fields,
+		})
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	must(err, "marshal request")
