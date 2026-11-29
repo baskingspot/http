@@ -51,6 +51,12 @@ All notable changes to http are recorded here. The format follows
 
 ### Changed
 
+- **Breaking:** `h3.frame.Reader.next` consumes a complete header as soon as it
+  parses, even when none of its payload has arrived, so a caller feeds it the
+  bytes each read delivered instead of the same buffer again. On
+  `error.Incomplete` the cursor may have moved by one complete header. Before
+  this, a header that ended a read was skipped from the next read's payload, so
+  a frame split at that boundary lost its first payload bytes.
 - **Breaking:** TLS is folded into `http` as `http.tls`. `@import("http_tls")`
   and `b.dependency("http", .{ .tls = true })` are removed; import `http` and
   use `http.tls`.
