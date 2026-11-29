@@ -703,6 +703,52 @@ test "an acknowledged entry is referenced and decodes back" {
     try testing.expectEqualStrings("value", second_fields.items[0].value);
 }
 
+test "the Required Insert Count wraps and the decoder reconstructs it" {
+    var memory: TableStorage.Buffer(220) = undefined;
+    var pending: [256]u8 = undefined;
+    var encoder = Encoder.initDynamic(
+        try TableStorage.initBuffer(&memory, 220),
+        &pending,
+    );
+    encoder.setMaxTableCapacity(220);
+    try encoder.setCapacity(220);
+
+    var decoder_memory: TableStorage.Buffer(220) = undefined;
+    var decoder = decoder_mod.Decoder.init(
+        try TableStorage.initBuffer(&decoder_memory, 220),
+    );
+
+    // MaxEntries is 6, so the count wraps at 12. Insert 13 entries, taking the
+    // peer's increment after each one so the table can evict the oldest.
+    const values = [_][]const u8{
+        "0", "1", "2", "3",  "4",  "5",  "6",
+        "7", "8", "9", "10", "11", "12",
+    };
+    var block_buf: [256]u8 = undefined;
+    for (values) |value| {
+        const headers: Headers = .{ .items = &.{.{ .name = "x-wrap", .value = value }} };
+        _ = try encoder.encode(&block_buf, headers);
+        try applyPending(&encoder, &decoder);
+        try encoder.acknowledge(1);
+    }
+    try testing.expectEqual(@as(u64, 13), encoder.table.?.insert_count);
+
+    const last: Headers = .{ .items = &.{
+        .{ .name = "x-wrap", .value = "12" },
+    } };
+    const block = try encoder.encode(&block_buf, last);
+    // 13 mod (2 * 6) + 1 = 2.
+    try testing.expectEqual(@as(u8, 0x02), block[0]);
+    try testing.expectEqual(@as(u8, 0x00), block[1]);
+
+    var out: [8]Header = undefined;
+    var bytes: [256]u8 = undefined;
+    const fields = (try decoder.decode(block, &out, &bytes)).fields.headers;
+    try testing.expectEqual(@as(usize, 1), fields.items.len);
+    try testing.expectEqualStrings("x-wrap", fields.items[0].name);
+    try testing.expectEqualStrings("12", fields.items[0].value);
+}
+
 test "an entry above the acknowledged count is not referenced" {
     var memory: TableStorage.Buffer(220) = undefined;
     var pending: [256]u8 = undefined;
