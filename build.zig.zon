@@ -40,12 +40,12 @@
             .lazy = true,
         },
         .tls = .{
-            .url = "git+https://github.com/baskingspot/tls#83f5630114cf624f12d26d3877720c7e4e02dda9",
-            .hash = "tls-0.4.6-nf2MKCXDQgCZlpIX2Mi6h1kpohCSmRnFwO3FOScQ2C-T",
+            .url = "https://baskingspot.dev/tls/v0.4.6.tar.gz",
+            .hash = "tls-0.4.6-nf2MKL2lQgC8YdPb9L-G2pzigRSo1YRrOXzJ8Rjw3vKR",
         },
         .quic = .{
-            .url = "git+https://github.com/baskingspot/quic#8bf5d3fe36202ac74408d15819c4527f52521b6a",
-            .hash = "quic-0.0.0-3wsQmrUTDwBAfzoQ-O5dArCPk_pljcRvtI3u7gvw6WB7",
+            .url = "git+https://github.com/baskingspot/quic#19ed4c7e8e613598ee2f7f0a4defadc780fdfee5",
+            .hash = "quic-0.0.0-3wsQmm3aDwBXq2OGs_N0gzAkLD8wlrL5AWabuSgCdwjs",
         },
         .cli = .{
             .url = "https://baskingspot.dev/cli/v0.4.0.tar.gz",
