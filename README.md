@@ -59,7 +59,7 @@ Not implemented:
 - Routing: `h1.targetForm` classifies the target and stops. There is no router and no method dispatch.
 - Middleware: `engine.Handler` is one vtable with four entries, and nothing chains around it.
 - Server push: a received `PUSH_PROMISE` is a connection error `PROTOCOL_ERROR`.
-- HTTP/3 connection reuse: `h3.engine.quic` serves one connection per `quic-io` endpoint and `h3.engine.quic_client` runs one request at a time on one; a concurrent second request is `error.RequestInProgress`, and there is no pool above `quic-io`.
+- HTTP/3 connection reuse: `h3.engine.quic` serves one connection per call from a `quic-io` endpoint that holds several, and `h3.engine.quic_client` runs one request at a time on one connection; a concurrent second request is `error.RequestInProgress`.
 - Server push, priorities, datagrams, and 0-RTT on HTTP/3: a received push stream or `PUSH_PROMISE` is an error, `PRIORITY_UPDATE` is ignored, and RFC 9221 and 0-RTT have no code.
 
 ## Install

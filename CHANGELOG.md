@@ -66,6 +66,13 @@ All notable changes to http are recorded here. The format follows
 
 ### Changed
 
+- The `quic` pin moves to `3d7882d`, the first quic with connection pools:
+  `quic-io`'s endpoint holds several connections and routes datagrams by
+  destination connection ID, so a server keeps one endpoint and calls
+  `Engine.serve` per connection. `examples/http3_server.zig` does that with
+  `connections = 4`, and the guide no longer says an endpoint holds one
+  connection.
+
 - The HTTP/3 engines put the session's application error code on the wire: a
   reset is `RESET_STREAM` carrying `H3_MESSAGE_ERROR` or whatever the session
   queued, and a stop is `STOP_SENDING` with the same code. Before, both went out

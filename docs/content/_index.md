@@ -1332,8 +1332,10 @@ fn handle(_: *anyopaque, exchange: *Engine.Exchange) anyerror!void {
 ```
 
 `serve` accepts one connection, runs it until the client closes, and returns.
-`quic-io`'s endpoint holds one connection's storage, so a server that accepts
-another connection needs a second endpoint.
+`quic-io`'s endpoint holds storage for several connections, so a server that
+keeps serving calls `serve` again, and the endpoint queues the next connection
+while the current one is being served. `Engine(limits)` sizes that pool from
+`SizingLimits.connections`.
 
 `Exchange.respond` sends a whole body and splits it into DATA frames as the
 transport takes them, so a body larger than the send buffer is fine. For a body
@@ -1399,9 +1401,9 @@ it has to be `var` because `deinit` takes a mutable pointer. A body larger than
 returns a partial response.
 
 A connection runs one request at a time. A concurrent second call returns
-`error.RequestInProgress`, and overlap needs a second connection, because
-`quic-io`'s endpoint holds one connection's storage. There are no redirects and
-no cookie jar.
+`error.RequestInProgress`, because `Connection.request` serializes on the
+connection it was given; overlap needs a second connection. There are no
+redirects and no cookie jar.
 
 # Performance
 
@@ -1458,7 +1460,7 @@ Not implemented:
 - Cookies. `Headers` never combines `Set-Cookie`, h2 `cookie` lines stay separate, and there is no jar.
 - Routing. `h1.targetForm` classifies the target and stops. There is no router, no path parameter, and no method dispatch.
 - Middleware. `engine.Handler` is one vtable with four entries, and there is no chain, interceptor, or deferral hook.
-- HTTP/3 connection reuse. `h3.engine.quic` serves one connection per `quic-io` endpoint and `h3.engine.quic_client` runs one request at a time on one; a concurrent second request is `error.RequestInProgress`, and there is no pool of connections above `quic-io`.
+- HTTP/3 connection reuse. `h3.engine.quic` serves one connection per call from a `quic-io` endpoint that holds several, and `h3.engine.quic_client` runs one request at a time on one connection; a concurrent second request is `error.RequestInProgress`.
 - Server push, priorities, datagrams, and 0-RTT on HTTP/3. A received push stream or `PUSH_PROMISE` is an error, `PRIORITY_UPDATE` is ignored, and RFC 9221 and 0-RTT have no code.
 - Server push on HTTP/2. A received `PUSH_PROMISE` is a connection error `PROTOCOL_ERROR`.
 - Priority scheduling. PRIORITY is parsed, checked for a self-dependency, and otherwise ignored.

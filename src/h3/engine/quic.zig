@@ -550,8 +550,9 @@ pub fn Engine(comptime limits: quic_io.SizingLimits) type {
         };
 
         /// Accept one connection from `endpoint` and serve it until it closes.
-        /// `quic-io`'s endpoint holds one connection's storage, so a second
-        /// connection needs a second endpoint.
+        /// `quic-io`'s endpoint holds up to `limits.connections` connections
+        /// and queues the next while one is served, so a server calls `serve`
+        /// once per connection on the same endpoint.
         pub fn serve(
             io: Io,
             allocator: Allocator,
