@@ -31,7 +31,7 @@ fixture-qpack:
     nix shell --impure --expr "let p = builtins.getFlake \"github:NixOS/nixpkgs/$rev\"; in p.legacyPackages.\${builtins.currentSystem}.python3.withPackages (ps: [ ps.aioquic ])" -c go -C tools/qpack-interop run . -root "$PWD" > tests/qpack-interop.txtar.tmp
     mv tests/qpack-interop.txtar.tmp tests/qpack-interop.txtar
 
-[doc("Fuzz with an iteration budget, for example `just fuzz 50M`. Uses the built-in test runner, which testingx does not replace in fuzz mode. ReleaseSafe keeps the loop on optimized code with the safety checks on. Fails when the fuzzer reports a failure even though `zig build` exits 0 (baskingspot/testingx#9)")]
+[doc("Fuzz with an iteration budget, for example `just fuzz 50M`. Uses the built-in test runner, which testingx does not replace in fuzz mode. Safe mode keeps the loop on optimized code with the safety checks on. Fails when the fuzzer reports a failure even though `zig build` exits 0 (baskingspot/testingx#9)")]
 [group("test")]
 fuzz LIMIT="10M" TIMEOUT="10m":
     just fuzz-run "{{ LIMIT }}" "{{ TIMEOUT }}"
@@ -46,7 +46,7 @@ fuzz-run LIMIT TIMEOUT:
     set -uo pipefail
     log=$(mktemp)
     trap 'rm -f "${log}"' EXIT
-    timeout --kill-after=5s "{{ TIMEOUT }}" zig build fuzz -Doptimize=ReleaseSafe --fuzz="{{ LIMIT }}" 2>&1 | tee "${log}"
+    timeout --kill-after=5s "{{ TIMEOUT }}" zig build fuzz -Doptimize=safe --fuzz="{{ LIMIT }}" 2>&1 | tee "${log}"
     statuses=("${PIPESTATUS[@]}")
     status=${statuses[0]}
     tee_status=${statuses[1]:-0}
@@ -70,7 +70,7 @@ fuzz-run LIMIT TIMEOUT:
         exit 1
     fi
 
-[doc("Run benchmarks (ReleaseFast by default); args pass to the binary: just bench --benchtime=250ms --filter=Negotiate")]
+[doc("Run benchmarks (fast by default); args pass to the binary: just bench --benchtime=250ms --filter=Negotiate")]
 [group("bench")]
 bench *ARGS:
     zig build bench -- {{ ARGS }}
@@ -352,7 +352,7 @@ interop:
 [doc("Run the tiny curl example: just curl [-s] [-v] [-k] [-I] [-X method] [-d body] [-H header] <url>")]
 [group("example")]
 curl *ARGS:
-    zig build example-curl -Doptimize=ReleaseFast -- {{ ARGS }}
+    zig build example-curl -Doptimize=fast -- {{ ARGS }}
 
 [doc("Run TLS 8445 and cleartext 8082, both serving HTTP/1.1 and HTTP/2")]
 [group("example")]

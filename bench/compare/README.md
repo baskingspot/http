@@ -12,7 +12,7 @@ CONC=8 N=40000 just bench-compare  # eight workers
 
 The runner builds three clients against one Go server and prints a summary:
 
-- `bench-client` — `http_tls.Client` from this repo, built `ReleaseFast`.
+- `bench-client` — `http_tls.Client` from this repo, built `fast`.
 - `bench-go` — `net/http` with keep-alive and, for h2, Go's automatic h2.
 - `bench-reqwest` — `reqwest::blocking` with rustls. Cargo and rustc come
   from the devShell; the runner builds it in `bench/compare/reqwest`.
@@ -37,7 +37,7 @@ against the server's certificate. That favors Go and reqwest.
 ## Results
 
 NixOS, 8-core arm64, loopback, Go 1.27.3, reqwest 0.12.28 (rustls), Zig 0.17.1
-`ReleaseFast`, 2026-11-17. Requests per second, mean of three runs. Run-to-run
+`fast`, 2026-11-17. Requests per second, mean of three runs. Run-to-run
 variation on this host is five to ten percent; the ratios held across runs.
 
 One worker, 20,000 requests:

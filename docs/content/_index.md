@@ -1407,7 +1407,7 @@ redirects and no cookie jar.
 
 # Performance
 
-Head-parser numbers, `ReleaseFast` on Linux aarch64, `neoverse_v3`, measured
+Head-parser numbers, `fast` on Linux aarch64, `neoverse_v3`, measured
 2026-11-18, over the corpus in `bench/h1_bench.zig`.
 
 | Input                     | http   |
@@ -1441,7 +1441,7 @@ against 11.1 ns for the 61-entry scan it replaced, and `find` is 5.7 ns against
 
 ## Run the numbers
 
-`just bench` builds the suite at `ReleaseFast` and runs every row.
+`just bench` builds the suite in fast mode and runs every row.
 `just bench-smoke` runs each one once to prove the suite builds. A number from
 another machine will differ, so compare rows against each other rather than
 against this table.

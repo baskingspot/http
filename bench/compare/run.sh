@@ -15,7 +15,7 @@ RUNS=${RUNS:-3}
 OUT=${OUT:-/tmp/bench-compare.csv}
 
 echo "building" >&2
-zig build compare-client-bin -Doptimize=ReleaseFast
+zig build compare-client-bin -Doptimize=fast
 go build -o zig-out/bin/bench-server bench/compare/server.go
 go build -o zig-out/bin/bench-go bench/compare/go_client.go
 ( cd bench/compare/reqwest && cargo build --release )

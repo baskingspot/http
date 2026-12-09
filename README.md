@@ -100,7 +100,7 @@ just ci
 runs what CI runs: the unit tests, lint, the Go interop server, the example
 builds, and h2spec in strict mode against the readiness and TLS examples.
 
-`just bench` runs the benchmarks at `ReleaseFast`, `just fuzz 50M` drives the
+`just bench` runs the benchmarks in fast mode, `just fuzz 50M` drives the
 fuzz targets, and `just example` starts the HTTP/1.1 server on 127.0.0.1:8080.
 `just conformance-run` starts the h2c example and runs h2spec against it.
 `just doc` builds the site into `zig-out/site/http/`, and `just guide` serves it

@@ -71,10 +71,10 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }) orelse return;
 
-    // The bench suite runs ReleaseFast, but an imported module keeps its own
+    // The bench suite runs fast, but an imported module keeps its own
     // optimize mode. Build bench-specific copies so the suite does not call
     // Debug parser code. `testingx.addBench` builds its own suite module at
-    // ReleaseFast; these are the imports it reaches.
+    // fast; these are the imports it reaches.
     const bench_optimize: std.builtin.OptimizeMode = .ReleaseFast;
     const bench_stdx = b.dependency("stdx", .{ .target = target, .optimize = bench_optimize });
     const bench_mod = b.addModule("http-bench", .{
