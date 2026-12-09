@@ -401,23 +401,23 @@ test "a client and server complete a handshake over pumpable buffers" {
     // The peer is the raw client-side handle: it exposes the same buffer
     // pairing, so the test needs no socket, no fd, and no threads.
     var server: Server = undefined;
+    var server_scratch: Server.HandshakeScratch = .{};
     var server_record: [tls.RecordBuffer.min_storage]u8 = undefined;
     var server_out: [tls.frame.max_wire_record_len]u8 = undefined;
-    var server_reassembly: [ServerHandshake.ch_reassembly_buffer_size]u8 = undefined;
     var server_config: ServerHandshake.Config = .{
         .keypairs = try .init(.generate()),
         .random = undefined,
-        .reassembly = &server_reassembly,
     };
     defer server_config.keypairs.secureZero();
     defer server_config.random.secureZero();
     try io.randomSecure(&server_config.random.data);
+    const credentials = try ServerHandshake.Credentials.init(.init(&.{cert}), private_key.signer());
     try server.init(
-        &.{
-            .handshake = .{ .alpn_protocols = &.{"h2"} },
-            .cert_chain = &.{cert},
-            .signer = private_key.signer(),
-        },
+        &.{ .handshake = .{
+            .alpn_protocols = &.{"h2"},
+            .credentials = .{ .single = credentials },
+        } },
+        &server_scratch,
         server_config,
         .{ .record = &server_record, .out = &server_out },
     );

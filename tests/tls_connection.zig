@@ -125,23 +125,26 @@ const ServerThread = struct {
         defer private_key.deinit();
 
         var server: Server = undefined;
+        var scratch: Server.HandshakeScratch = .{};
         var record: [tls.RecordBuffer.min_storage]u8 = undefined;
         var out: [tls.frame.max_wire_record_len]u8 = undefined;
-        var reassembly: [ServerHandshake.ch_reassembly_buffer_size]u8 = undefined;
         var config: ServerHandshake.Config = .{
             .keypairs = try .init(.generate()),
             .random = undefined,
-            .reassembly = &reassembly,
         };
         defer config.keypairs.secureZero();
         defer config.random.secureZero();
         try io.randomSecure(&config.random.data);
+        const credentials = try ServerHandshake.Credentials.init(
+            .init(&.{self.leaf}),
+            private_key.signer(),
+        );
         try server.init(
-            &.{
-                .handshake = .{ .alpn_protocols = self.alpn },
-                .cert_chain = &.{self.leaf},
-                .signer = private_key.signer(),
-            },
+            &.{ .handshake = .{
+                .alpn_protocols = self.alpn,
+                .credentials = .{ .single = credentials },
+            } },
+            &scratch,
             config,
             .{ .record = &record, .out = &out },
         );
@@ -200,6 +203,13 @@ const ServerThread = struct {
                     server.consumeApplication(bytes.len);
                 },
                 .need_output, .progress, .handshake_complete, .key_update => {},
+                // This harness's ring holds any legal record and it has no
+                // overflow pool, so tls cannot ask for one: a test that sees
+                // it should stop rather than spin.
+                .need_overflow_buffer => return,
+                // No ticket policy here, so a ticket is only possible if tls
+                // offers one unsolicited. Declining is what the transport does.
+                .issue_ticket => server.skipSessionTicket(),
                 .close_notify, .closed => return,
                 .early_data => return,
             }

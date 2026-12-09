@@ -25,6 +25,8 @@ pub const Transport = struct {
         /// Reusable server policy. Each slot supplies its own ephemeral keys,
         /// random value, and handshake storage.
         handshake: Handshake.ServerConfig = .{},
+        /// The chain's DER, leaf first. tls parses it into the handshake's
+        /// credentials, replacing any `handshake.credentials` a caller set.
         cert_chain: []const []const u8,
         signer: tls.signature.Signer,
         /// Required ALPN protocol. The handshake fails without it.
@@ -53,9 +55,12 @@ pub const Transport = struct {
 
     const SlotImpl = struct {
         server: TlsServer,
+        /// tls 0.6 keeps the handshake's scratch -- the ClientHello reassembly
+        /// and the staged flight -- in the adapter's own storage, one per
+        /// handshake, so a server slot carries it rather than the transport.
+        scratch: TlsServer.HandshakeScratch,
         record: [tls.RecordBuffer.min_storage]u8,
         out: [tls.frame.max_wire_record_len]u8,
-        reassembly: [Handshake.ch_reassembly_buffer_size]u8,
         client_cert: []u8,
         fd: fd_t,
         required_alpn: []const u8,
@@ -82,21 +87,29 @@ pub const Transport = struct {
                 try allocator.alloc(u8, options.client_cert_bytes);
             errdefer if (self.client_cert.len != 0) allocator.free(self.client_cert);
 
+            // `reassembly` stays null: the adapter puts it in `scratch`.
             var config: Handshake.Config = .{
                 .keypairs = try .init(.generate()),
                 .random = undefined,
-                .reassembly = &self.reassembly,
             };
             defer config.keypairs.secureZero();
             defer config.random.secureZero();
             try io.randomSecure(&config.random.data);
             if (self.client_cert.len != 0) config.client_cert_buffer = self.client_cert;
 
-            try self.server.init(&.{
-                .handshake = options.handshake,
-                .cert_chain = options.cert_chain,
-                .signer = options.signer,
-            }, config, .{ .record = &self.record, .out = &self.out });
+            // tls 0.6 takes the server's credentials as a value: the chain is
+            // parsed once and keeps the signature schemes a peer must accept.
+            // `Options` carries the chain and signer instead, so this builds it
+            // per slot, which is the parse every handshake did before.
+            var handshake = options.handshake;
+            handshake.credentials = .{ .single = try Handshake.Credentials.init(
+                .init(options.cert_chain),
+                options.signer,
+            ) };
+            try self.server.init(&.{ .handshake = handshake }, &self.scratch, config, .{
+                .record = &self.record,
+                .out = &self.out,
+            });
 
             self.fd = fd;
             self.required_alpn = options.alpn;
@@ -109,7 +122,9 @@ pub const Transport = struct {
             self.server.deinit();
             std.crypto.secureZero(u8, &self.record);
             std.crypto.secureZero(u8, &self.out);
-            std.crypto.secureZero(u8, &self.reassembly);
+            // tls leaves the handshake's secrets in the scratch, so the caller
+            // erases it rather than leaving them for the allocator.
+            std.crypto.secureZero(u8, std.mem.asBytes(&self.scratch));
             if (self.client_cert.len != 0) {
                 std.crypto.secureZero(u8, self.client_cert);
                 self.allocator.free(self.client_cert);
@@ -137,7 +152,17 @@ pub const Transport = struct {
             // Latch before mapping: the handshake drops the alert once the
             // transport reaches `.closed`, and a peer alert discards output,
             // so there is nothing to drain first.
-            if (outcome) |_| {} else |err| {
+            if (outcome) |event| {
+                // This transport asks tls for no session tickets, so the server
+                // should never offer one. If a policy change makes it, decline
+                // it explicitly: h2 has no use for the resumption state, and
+                // skipping wipes the prepared PSK and lets the handshake reach
+                // `handshake_complete`.
+                switch (event) {
+                    .issue_ticket => self.server.skipSessionTicket(),
+                    else => {},
+                }
+            } else |err| {
                 if (err == error.PeerAlert and self.peer_alert == null) {
                     self.peer_alert = self.server.lastPeerAlert();
                 }
@@ -238,6 +263,15 @@ pub fn mapOutcome(
         },
         .application_data => |bytes| .{ .application_data = bytes },
         .early_data => error.EarlyDataUnsupported,
+        // The RX ring is `RecordBuffer.min_storage`, the whole of a legal wire
+        // record, so the adapter never reaches for an overflow slot and this
+        // transport has no pool to lend it. The event is also unservable by
+        // shape: it asks the caller to retry after another connection frees a
+        // slot, and `transport.Event` has no way to say "later, on someone
+        // else's account". Refusing the connection beats a silent hang.
+        .need_overflow_buffer => error.OverflowBufferUnavailable,
+        // Declined in `Slot.next`; the handshake still owes its Finished.
+        .issue_ticket => .progress,
         .key_update => .progress,
         // close_notify ends the peer's sending direction. The socket is not
         // over: `canWrite` decides whether ours is still open.
@@ -298,4 +332,18 @@ test "every arm maps to exactly one outcome" {
     try expectEvent(.need_output, .need_output);
     try expectEvent(.progress, .progress);
     try expectEvent(.application_data, .{ .application_data = "x" });
+    // The RX ring is a whole legal record and this transport has no overflow
+    // pool to lend, so the adapter cannot ask for one. If it ever does, the
+    // connection cannot be served.
+    try testing.expectError(
+        error.OverflowBufferUnavailable,
+        mapOutcome(.need_overflow_buffer, false, "h2", "h2"),
+    );
+    // Declined in `Slot.next`; the handshake still owes its Finished.
+    var prepared: Handshake.TicketPsk = undefined;
+    try expectEvent(.progress, .{ .issue_ticket = .{
+        .psk = &prepared,
+        .server_name = "example.test",
+        .alpn = "h2",
+    } });
 }
