@@ -75,7 +75,7 @@ pub fn build(b: *std.Build) void {
     // optimize mode. Build bench-specific copies so the suite does not call
     // Debug parser code. `testingx.addBench` builds its own suite module at
     // fast; these are the imports it reaches.
-    const bench_optimize: std.builtin.OptimizeMode = .ReleaseFast;
+    const bench_optimize: std.builtin.OptimizeMode = .fast;
     const bench_stdx = b.dependency("stdx", .{ .target = target, .optimize = bench_optimize });
     const bench_mod = b.addModule("http-bench", .{
         .root_source_file = b.path("src/root.zig"),
