@@ -107,18 +107,21 @@ All notable changes to http are recorded here. The format follows
   libcrypto. `http` forwards no backend when unset. `-Dcrypto=openssl` (or
   `auto`, `aws-lc`, `boringssl`) selects one and forks the tls package; a
   consumer that also depends on tls must pass the same backend.
-- The `tls` pin is the commit
-  `git+https://github.com/baskingspot/tls#83f5630114cf624f12d26d3877720c7e4e02dda9`
-  (hash `tls-0.4.6-nf2MKCXDQgCZlpIX2Mi6h1kpohCSmRnFwO3FOScQ2C-T`), not the
-  v0.4.6 tarball. A consumer that also depends on tls must pin the same commit;
-  the tarball and the commit both report 0.4.6 but are different packages.
+- The `tls` pin is the v0.6.1 release,
+  `https://baskingspot.dev/tls/v0.6.1.tar.gz`. A consumer that also depends on
+  tls must pin the same version. `http.tls` now parses `Options.cert_chain`
+  into the handshake's credentials when a slot is created, so a chain tls
+  cannot use -- empty, undecodable, or signed with an algorithm this build
+  cannot verify (`error.UnsupportedCertificateSignatureAlgorithm`) -- fails at
+  `Transport.init` instead of during every handshake that presents it.
 - The package now depends on `baskingspot/quic` at
-  `git+https://github.com/baskingspot/quic#30f9c9c182bc55d518a06380adcfbb860a80d2b8`
-  (hash `quic-0.0.0-3wsQmu4CDwCZCKU1DjuUnoVVW0DIutOlY3j4QVJBx6zo`), which pins
-  tls at the commit above and reuses acknowledged stream send-ring storage.
-  A consumer fetches quic even when it uses only `http.h1`; a consumer that
-  also depends on quic must pin the same commit, or the build has two quic
-  packages.
+  `git+https://github.com/baskingspot/quic#fb7e808b53be831ba794806b7f0366352a7116cf`
+  (hash `quic-0.0.0-3wsQmkNtEQCizHIaMG3-kkbYoLQCqoXq__xwdEB9Houw`), which pins
+  tls at the release above. One tls package in the graph is the whole point:
+  while http and quic named different tls pins, tls's generated build options
+  collided and no consumer built at all. A consumer fetches quic even when it
+  uses only `http.h1`; a consumer that also depends on quic must pin the same
+  commit, or the build has two quic packages.
 
 ### Fixed
 
