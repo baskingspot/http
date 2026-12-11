@@ -4,7 +4,7 @@ Working notes for AI coding agents in baskingspot/http.
 
 ## What this is
 
-Pure HTTP field-value parsers: content negotiation, ranges, entity tags, dates, and media types. It is incubating: unstable, with no promises about its API.
+Pure HTTP field-value parsers: content negotiation, ranges, entity tags, dates, and media types. v0.1.0 is the first tag; the public API moves with semver.
 
 ## Environment
 
