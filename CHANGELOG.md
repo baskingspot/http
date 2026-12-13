@@ -34,12 +34,7 @@ All notable changes to http are recorded here. The format follows
   streams at risk: the section that would exceed it references only entries the
   peer has acknowledged. `acknowledgeSection` and `cancelSection` release the
   entries the section held; `h3.Session` wires the peer's Section
-  Acknowledgments and Stream Cancellations to them. **Breaking:**
-  `qpack.Encoder.encode` and `encodeFlags` write no dynamic reference, even on
-  an encoder with a dynamic table: they take no stream id, so the encoder
-  cannot record what the section referenced and cannot keep those entries from
-  being evicted. Call `encodeSection` with the request stream id; `encode` is
-  the static-only path.
+  Acknowledgments and Stream Cancellations to them.
 - `http.h3.engine.quic.Engine(limits)`: the HTTP/3 server over `quic-io`.
   `serve` accepts one connection per endpoint, opens the local control and
   QPACK decoder streams, tags every write to its QUIC stream, and dispatches
@@ -95,6 +90,11 @@ All notable changes to http are recorded here. The format follows
   reset is `RESET_STREAM` carrying `H3_MESSAGE_ERROR` or whatever the session
   queued, and a stop is `STOP_SENDING` with the same code. Before, both went out
   with 0 through `shutdown`, so a peer saw `H3_NO_ERROR` for a malformed request.
+- **Breaking:** `qpack.Encoder.encode` and `encodeFlags` write no dynamic
+  reference, even on an encoder with a dynamic table. They take no stream id,
+  so the encoder cannot record what the section referenced and cannot keep
+  those entries from being evicted. Call `encodeSection` with the request
+  stream id; `encode` is the static-only path.
 - **Breaking:** `h3.frame.Reader.next` consumes a complete header as soon as it
   parses, even when none of its payload has arrived, so a caller feeds it the
   bytes each read delivered instead of the same buffer again. On
