@@ -19,7 +19,11 @@ All notable changes to http are recorded here. The format follows
   instructions. `h3.Session` opens the encoder stream named in
   `Options.encoder_stream`, applies the peer's table capacity, and carries the
   instructions; the decoder stream feeds Insert Count Increments into the
-  encoder.
+  encoder. `qpack.encoder_stream.apply` copies the referenced name into the end
+  of the caller's scratch buffer: a caller that parsed and applied with one
+  buffer had the instruction's value overwritten by the name copy, so the table
+  stored a corrupt value. Use a buffer that holds both, or keep the two
+  separate.
 - `h3.Session.awaitingSection` reports a stream the session still owes work:
   a field section it holds, the frames that arrived behind it, or its FIN. A
   driver keeps the stream open until the section decodes.
@@ -30,7 +34,12 @@ All notable changes to http are recorded here. The format follows
   streams at risk: the section that would exceed it references only entries the
   peer has acknowledged. `acknowledgeSection` and `cancelSection` release the
   entries the section held; `h3.Session` wires the peer's Section
-  Acknowledgments and Stream Cancellations to them.
+  Acknowledgments and Stream Cancellations to them. **Breaking:**
+  `qpack.Encoder.encode` and `encodeFlags` write no dynamic reference, even on
+  an encoder with a dynamic table: they take no stream id, so the encoder
+  cannot record what the section referenced and cannot keep those entries from
+  being evicted. Call `encodeSection` with the request stream id; `encode` is
+  the static-only path.
 - `http.h3.engine.quic.Engine(limits)`: the HTTP/3 server over `quic-io`.
   `serve` accepts one connection per endpoint, opens the local control and
   QPACK decoder streams, tags every write to its QUIC stream, and dispatches
@@ -42,9 +51,12 @@ All notable changes to http are recorded here. The format follows
   `ResponseSink`. `write` accepts one bounded DATA frame or returns 0 under
   backpressure, `writeAll` waits and retries, and `end` drains the response and
   sends FIN. A handler that returns without `end` resets the stream and
-  discards queued output. `respond` composes these primitives and no longer
-  has a body-size cap. `h3.Session.submitEnd` queues the FIN without an empty
-  DATA frame.
+  discards queued output. **Breaking:** `Exchange.respond` streams by
+  composing these primitives, so `Engine.max_body_bytes` and
+  `Exchange.respond`'s `error.ResponseTooLarge` are removed, and a response no
+  longer has a body-size cap. A caller that capped a response by reading the
+  constant needs no replacement; a caller that matched the error loses the arm.
+  `h3.Session.submitEnd` queues the FIN without an empty DATA frame.
   `h3.Session.discardWrites` drops an aborted response without draining it.
   `h3.Session.deferWrite` rotates a blocked write so other streams can drain.
 - `h3.Session.forgetStream` releases a finished request stream; a connection
@@ -63,6 +75,12 @@ All notable changes to http are recorded here. The format follows
   for the Duplicate instruction, which neither encoder emitted. Every block
   decodes on one table per connection, and both foreign decoders read this
   package's static-only blocks back when the fixture is generated.
+- `http.tls`: TLS is folded into the `http` module as `http.tls`.
+  `@import("http_tls")` and `b.dependency("http", .{ .tls = true })` are
+  removed; import `http` and use `http.tls`. **Breaking:** every `http`
+  consumer now compiles and fetches tls, including h1-only ones, and links libc
+  through `tls_std`, so an h1 program that was fully static no longer is. Both
+  are permanent costs of the fold.
 
 ### Changed
 
@@ -77,31 +95,16 @@ All notable changes to http are recorded here. The format follows
   reset is `RESET_STREAM` carrying `H3_MESSAGE_ERROR` or whatever the session
   queued, and a stop is `STOP_SENDING` with the same code. Before, both went out
   with 0 through `shutdown`, so a peer saw `H3_NO_ERROR` for a malformed request.
-- **Breaking:** `Exchange.respond` streams, so `Engine.max_body_bytes` and
-  `Exchange.respond`'s `error.ResponseTooLarge` are removed. A caller that
-  capped a response by reading the constant needs no replacement; a caller
-  that matched the error loses the arm.
 - **Breaking:** `h3.frame.Reader.next` consumes a complete header as soon as it
   parses, even when none of its payload has arrived, so a caller feeds it the
   bytes each read delivered instead of the same buffer again. On
   `error.Incomplete` the cursor may have moved by one complete header. Before
   this, a header that ended a read was skipped from the next read's payload, so
   a frame split at that boundary lost its first payload bytes.
-- **Breaking:** `qpack.Encoder.encode` and `encodeFlags` write no dynamic
-  reference, even on an encoder with a dynamic table. They take no stream id,
-  so the encoder cannot record what the section referenced and cannot keep
-  those entries from being evicted. Call `encodeSection` with the request
-  stream id; `encode` is the static-only path.
 - Eviction stops at the oldest entry an unacknowledged field section still
   references, as well as at the Known Received Count (RFC 9204 §2.1.1). An
   insert that would cross either line is skipped and the field stays a
   literal, where before only the Known Received Count protected an entry.
-- **Breaking:** TLS is folded into `http` as `http.tls`. `@import("http_tls")`
-  and `b.dependency("http", .{ .tls = true })` are removed; import `http` and
-  use `http.tls`.
-- **Breaking:** every `http` consumer now compiles and fetches tls, including
-  h1-only ones, and links libc through `tls_std`. An h1 program that was fully
-  static no longer is. Both are permanent costs of the fold.
 - **Breaking:** the tls default crypto backend moved from `auto` to `native`
   (`baskingspot/tls#225`), so an existing TLS consumer silently moves off
   libcrypto. `http` forwards no backend when unset. `-Dcrypto=openssl` (or
@@ -147,11 +150,6 @@ All notable changes to http are recorded here. The format follows
   `H3_FRAME_ERROR`, not a stream that waits for bytes that will never come.
 - Both engines close every stream handle they still hold when a connection
   ends, including a stream kept open for a held field section.
-
-- `qpack.encoder_stream.apply` copies the referenced name into the end of the
-  caller's scratch buffer. A caller that parsed and applied with one buffer had
-  the instruction's value overwritten by the name copy, so the table stored a
-  corrupt value. Use a buffer that holds both, or keep the two separate.
 
 ## [0.8.2] - 2026-11-23
 
@@ -413,6 +411,12 @@ All notable changes to http are recorded here. The format follows
   and sends one request. `Options.transport` defaults to cleartext HTTP/1.1,
   `Options.deadline` bounds every exchange, and `RequestOptions` carries the
   method, headers, body, progress hook, and address override.
+- `client.Body.reader` is a `std.Io.Reader`, so a response body goes anywhere a
+  reader goes: `streamRemaining`, `allocRemaining`, `take`, or a caller's own
+  parser. Framing is decoded beneath it, and a caller cannot observe whether the
+  response was delimited by Content-Length, by chunked framing, or by the close
+  of the connection. `client.Config.read_cause` binds a reader that latches why
+  a read failed, and `http_tls.client.Connection.readCause()` provides one.
 
 ### Changed
 
@@ -452,26 +456,6 @@ All notable changes to http are recorded here. The format follows
   handles are the indices, and the separate free-index allocation is deleted.
   Per-request server cycles drop accordingly under load. The `stdx`
   dependency moves to its unreleased `main` for the pool.
-
-### Fixed
-
-- `h2.Session` rebuilds its stream table once removed streams outnumber
-  live ones. Removals leave tombstones in the table, so a long-lived session
-  with churn — every gRPC call is one stream opened and closed — walked ever
-  longer probe chains on every event for the life of the connection. Lookups
-  are flat again no matter how many streams the session has served.
-
-### Added
-
-- `client.Body.reader` is a `std.Io.Reader`, so a response body goes anywhere a
-  reader goes: `streamRemaining`, `allocRemaining`, `take`, or a caller's own
-  parser. Framing is decoded beneath it, and a caller cannot observe whether the
-  response was delimited by Content-Length, by chunked framing, or by the close
-  of the connection. `client.Config.read_cause` binds a reader that latches why
-  a read failed, and `http_tls.client.Connection.readCause()` provides one.
-
-### Changed
-
 - `client.Body` is `reader`, `outcome()`, and `close()`. Read it with
   `body.reader` and name a failure with `body.outcome()`, which is `.truncated`,
   `.protocol_error`, `.reset` with the RST_STREAM code, or `.local` with a
@@ -485,6 +469,11 @@ All notable changes to http are recorded here. The format follows
 
 ### Fixed
 
+- `h2.Session` rebuilds its stream table once removed streams outnumber
+  live ones. Removals leave tombstones in the table, so a long-lived session
+  with churn — every gRPC call is one stream opened and closed — walked ever
+  longer probe chains on every event for the life of the connection. Lookups
+  are flat again no matter how many streams the session has served.
 - An h1 streaming response body is no longer capped at 16 MiB, or at any size.
   `h1.ClientConn.Config.body_bytes` is `?u64` and defaults to null, meaning
   unbounded, because the machine buffers one receive window and never the whole
