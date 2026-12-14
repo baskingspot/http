@@ -35,11 +35,11 @@
 //! that the gate returns `error.Incomplete` until the terminator arrives.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
-const mem = std.mem;
 const fmt = std.fmt;
 const math = std.math;
+const mem = std.mem;
+const testing = std.testing;
 
 const Cursor = @import("../Cursor.zig");
 const Header = @import("../header.zig").Header;
@@ -49,18 +49,19 @@ const ows = @import("../ows.zig");
 const simd = @import("../simd.zig");
 const Status = @import("../status.zig").Status;
 const version_mod = @import("../version.zig");
-pub const WireVersion = version_mod.WireVersion;
-pub const Version = version_mod.Version;
 const effectiveVersion = version_mod.effective;
+const syntax = @import("syntax.zig");
+
+pub const Version = version_mod.Version;
+pub const WireVersion = version_mod.WireVersion;
 pub const chunked = @import("chunked.zig");
-pub const ServerConn = @import("ServerConn.zig");
-pub const ClientConn = @import("ClientConn.zig");
 pub const client = @import("client/root.zig");
+pub const ClientConn = @import("ClientConn.zig");
 pub const engine = @import("engine/root.zig");
 pub const framing = @import("framing.zig");
 pub const persistence = @import("persistence.zig");
 pub const persistent = persistence.persistent;
-const syntax = @import("syntax.zig");
+pub const ServerConn = @import("ServerConn.zig");
 pub const Writer = @import("Writer.zig");
 
 pub const Error = error{

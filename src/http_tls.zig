@@ -12,18 +12,16 @@
 
 const builtin = @import("builtin");
 
-const tls_poll_impl = @import("h2/engine/tls_poll.zig");
 const tls_epoll_impl = @import("h2/engine/tls_epoll.zig");
 const tls_kqueue_impl = @import("h2/engine/tls_kqueue.zig");
+const tls_poll_impl = @import("h2/engine/tls_poll.zig");
 const tls_client_impl = @import("h2/engine/transport/tls_client.zig");
 
 /// Trust anchors from PEM bytes, and the type `tls.certificate.Policy` takes.
 pub const anchors = @import("http_tls/anchors.zig");
 pub const Bundle = anchors.Bundle;
-
 /// A plaintext connection over TLS: reader, writer, one deadline.
 pub const client = @import("http_tls/client.zig");
-
 /// The high-level client: `http` and `https` through one type.
 pub const Client = client.Client;
 

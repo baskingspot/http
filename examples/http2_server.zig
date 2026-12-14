@@ -10,9 +10,9 @@
 //! sits above `serve`. No TLS: this is h2c with prior knowledge.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const print = std.debug.print;
 
 const http = @import("http");
 

@@ -8,8 +8,8 @@
 //! connection goes to 127.0.0.1.
 
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
+const Io = std.Io;
 
 const http = @import("http");
 const http_tls = http.tls;

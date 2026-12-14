@@ -4,13 +4,13 @@
 //! accept loop, connection deadlines, and a stop pipe.
 
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
+const Io = std.Io;
 
 const http = @import("http");
 const engine = http.h1.engine.kqueue;
-
 const KqueueServer = engine.Server;
+
 const address_text = "127.0.0.1:8080";
 const max_target = 256;
 

@@ -11,18 +11,18 @@
 //! `baskingspot/tls`; they are not a deployment identity.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const print = std.debug.print;
 
 const http = @import("http");
 const tls = @import("tls");
 const tls_std = @import("tls_std");
 
+const tls_fixture = @import("tls_fixture.zig");
+
 const address_text = "127.0.0.1:8443";
 const response_body = "h2c over tls hello\n";
-
-const tls_fixture = @import("tls_fixture.zig");
 
 const Handler = http.h2.engine.Handler;
 

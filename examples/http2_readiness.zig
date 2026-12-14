@@ -8,9 +8,9 @@
 //! connection slots.
 
 const std = @import("std");
-const builtin = @import("builtin");
-const Io = std.Io;
 const print = std.debug.print;
+const Io = std.Io;
+const builtin = @import("builtin");
 
 const http = @import("http");
 

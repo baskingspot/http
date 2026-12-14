@@ -10,20 +10,18 @@
 //! entity, and an end entity cannot anchor a chain.
 
 const std = @import("std");
-const builtin = @import("builtin");
-const testing = std.testing;
 const Io = std.Io;
+const testing = std.testing;
+const builtin = @import("builtin");
 
 const http = @import("http");
 const http_tls = http.tls;
-const tls = @import("tls");
-const tls_nonblocking = @import("tls_nonblocking");
-const time = @import("stdx").time;
-
-const Server = tls_nonblocking.Server;
-const ServerHandshake = tls.ServerHandshake;
-
 const Connection = http_tls.client.Connection;
+const time = @import("stdx").time;
+const tls = @import("tls");
+const ServerHandshake = tls.ServerHandshake;
+const tls_nonblocking = @import("tls_nonblocking");
+const Server = tls_nonblocking.Server;
 
 /// 2027-01-01T00:00:00Z, inside the fixtures' validity window.
 const now_sec: i64 = 1_798_761_600;

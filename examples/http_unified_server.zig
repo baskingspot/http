@@ -11,13 +11,14 @@
 //! reader replays them into the matching direct engine.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const print = std.debug.print;
 
 const http = @import("http");
 const tls = @import("tls");
 const tls_std = @import("tls_std");
+
 const tls_fixture = @import("tls_fixture.zig");
 
 const address_text = "127.0.0.1:8445";
@@ -159,7 +160,7 @@ fn serveCleartext(gpa: Allocator, io: Io, stream: Io.net.Stream) !void {
         }
     }
 
-    var prefixed = PrefixReader.init(prefix_buffer[0..prefix_len], &reader.interface);
+    var prefixed: PrefixReader = .init(prefix_buffer[0..prefix_len], &reader.interface);
     var write_buffer: [4 * 1024]u8 = undefined;
     var writer = stream.writer(io, &write_buffer);
     if (maybe_h2 and prefix_len == h2_preface.len) {

@@ -16,22 +16,22 @@
 //! off Huffman on the encoder.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
-const mem = std.mem;
 const print = std.debug.print;
+const mem = std.mem;
+const testing = std.testing;
 
 const Header = @import("../header.zig").Header;
 const huffman = @import("../huffman.zig");
 const prefix_int = @import("../prefix_int.zig");
-const decoder = @import("decoder.zig");
-const dynamic_table = @import("dynamic_table.zig");
-const TableStorage = @import("../TableStorage.zig");
-const Slot = TableStorage.Slot;
-const DynamicTable = dynamic_table.DynamicTable;
-const static_table = @import("static_table.zig");
 const response_mod = @import("../response.zig");
 const Response = response_mod.Response;
+const TableStorage = @import("../TableStorage.zig");
+const Slot = TableStorage.Slot;
+const decoder = @import("decoder.zig");
+const dynamic_table = @import("dynamic_table.zig");
+const DynamicTable = dynamic_table.DynamicTable;
+const static_table = @import("static_table.zig");
 
 pub const Error = error{
     /// The destination buffer is smaller than `encodedLen`.
@@ -326,7 +326,7 @@ fn expectWire(
 
 test "C.4: the request sequence with Huffman coding (RFC 7541 Appendix C.4)" {
     var table_memory: TableStorage.Buffer(4096) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&table_memory, 4096));
+    var encoder: Encoder = .init(try .initBuffer(&table_memory, 4096));
 
     try expectWire(
         &encoder,
@@ -351,7 +351,7 @@ test "C.4: the request sequence with Huffman coding (RFC 7541 Appendix C.4)" {
 
 test "C.5: the response sequence without Huffman (RFC 7541 Appendix C.5)" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&table_memory, 256));
+    var encoder: Encoder = .init(try .initBuffer(&table_memory, 256));
     encoder.huffman = false;
 
     try expectWire(
@@ -386,7 +386,7 @@ test "C.6.1: the first response with Huffman coding (RFC 7541 Appendix C.6.1)" {
     // raw length; this encoder uses Huffman only when it saves a byte. The
     // first block has no ties, so it matches. C.5 pins the other two.
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&table_memory, 256));
+    var encoder: Encoder = .init(try .initBuffer(&table_memory, 256));
 
     try expectWire(
         &encoder,
@@ -402,7 +402,7 @@ test "C.6.1: the first response with Huffman coding (RFC 7541 Appendix C.6.1)" {
 
 test "C.2: the three literal representations (RFC 7541 Appendix C.2)" {
     var table_memory: TableStorage.Buffer(1024) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&table_memory, 1024));
+    var encoder: Encoder = .init(try .initBuffer(&table_memory, 1024));
     encoder.huffman = false;
 
     const custom = [_]Header{.{ .name = "custom-key", .value = "custom-header" }};
@@ -425,7 +425,7 @@ test "C.2: the three literal representations (RFC 7541 Appendix C.2)" {
     );
 
     var fresh_memory: TableStorage.Buffer(1024) = undefined;
-    var fresh = Encoder.init(try .initBuffer(&fresh_memory, 1024));
+    var fresh: Encoder = .init(try .initBuffer(&fresh_memory, 1024));
     fresh.huffman = false;
     const secret = [_]Header{.{ .name = "password", .value = "secret" }};
     const never = [_]Mode{.never_indexed};
@@ -440,10 +440,10 @@ test "C.2: the three literal representations (RFC 7541 Appendix C.2)" {
 
 test "round-trip through the decoder, including a reused table" {
     var encode_memory: TableStorage.Buffer(4096) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&encode_memory, 4096));
+    var encoder: Encoder = .init(try .initBuffer(&encode_memory, 4096));
 
     var decode_memory: TableStorage.Buffer(4096) = undefined;
-    var dec = decoder.Decoder.init(try .initBuffer(&decode_memory, 4096));
+    var dec: decoder.Decoder = .init(try .initBuffer(&decode_memory, 4096));
 
     var out: [16]Header = undefined;
     var out_bytes: [1024]u8 = undefined;
@@ -466,10 +466,10 @@ test "round-trip through the decoder, including a reused table" {
 
 test "never indexed survives a round-trip with its flag (RFC 7541 §6.2.3)" {
     var encode_memory: TableStorage.Buffer(256) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&encode_memory, 256));
+    var encoder: Encoder = .init(try .initBuffer(&encode_memory, 256));
 
     var decode_memory: TableStorage.Buffer(256) = undefined;
-    var dec = decoder.Decoder.init(try .initBuffer(&decode_memory, 256));
+    var dec: decoder.Decoder = .init(try .initBuffer(&decode_memory, 256));
 
     const fields = [_]Header{
         .{ .name = ":method", .value = "GET" },
@@ -494,10 +494,10 @@ test "never indexed survives a round-trip with its flag (RFC 7541 §6.2.3)" {
 
 test "a size update reaches the decoder, minimum first (RFC 7541 §4.2)" {
     var encode_memory: TableStorage.Buffer(4096) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&encode_memory, 4096));
+    var encoder: Encoder = .init(try .initBuffer(&encode_memory, 4096));
 
     var decode_memory: TableStorage.Buffer(4096) = undefined;
-    var dec = decoder.Decoder.init(try .initBuffer(&decode_memory, 4096));
+    var dec: decoder.Decoder = .init(try .initBuffer(&decode_memory, 4096));
 
     try encoder.setMaxSize(256);
     try encoder.setMaxSize(4096);
@@ -523,7 +523,7 @@ test "a size update reaches the decoder, minimum first (RFC 7541 §4.2)" {
 
 test "a size update is emitted even with no fields" {
     var encode_memory: TableStorage.Buffer(4096) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&encode_memory, 4096));
+    var encoder: Encoder = .init(try .initBuffer(&encode_memory, 4096));
     try encoder.setMaxSize(0);
 
     var block_buf: [16]u8 = undefined;
@@ -531,7 +531,7 @@ test "a size update is emitted even with no fields" {
     try testing.expectEqualSlices(u8, "\x20", block);
 
     var decode_memory: TableStorage.Buffer(4096) = undefined;
-    var dec = decoder.Decoder.init(try .initBuffer(&decode_memory, 4096));
+    var dec: decoder.Decoder = .init(try .initBuffer(&decode_memory, 4096));
     var out: [4]Header = undefined;
     var out_bytes: [16]u8 = undefined;
     try testing.expectEqual(0, (try dec.decode(block, &out, &out_bytes)).items.len);
@@ -540,7 +540,7 @@ test "a size update is emitted even with no fields" {
 
 test "setMaxSize to zero clears the table and tells the peer" {
     var encode_memory: TableStorage.Buffer(256) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&encode_memory, 256));
+    var encoder: Encoder = .init(try .initBuffer(&encode_memory, 256));
 
     var discard: [128]u8 = undefined;
     _ = try encoder.encode(&.{.{ .name = "x-a", .value = "1" }}, &discard);
@@ -554,7 +554,7 @@ test "setMaxSize to zero clears the table and tells the peer" {
     try testing.expectEqual(@as(u8, 0x20), block[0]);
 
     var decode_memory: TableStorage.Buffer(256) = undefined;
-    var dec = decoder.Decoder.init(try .initBuffer(&decode_memory, 256));
+    var dec: decoder.Decoder = .init(try .initBuffer(&decode_memory, 256));
     var out: [4]Header = undefined;
     var out_bytes: [128]u8 = undefined;
     const headers = try dec.decode(block, &out, &out_bytes);
@@ -565,7 +565,7 @@ test "setMaxSize to zero clears the table and tells the peer" {
 
 test "NoSpace does not touch the dynamic table" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&table_memory, 256));
+    var encoder: Encoder = .init(try .initBuffer(&table_memory, 256));
 
     var tiny: [1]u8 = undefined;
     try testing.expectError(
@@ -577,7 +577,7 @@ test "NoSpace does not touch the dynamic table" {
 
 test "a value that Huffman would expand stays raw" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&table_memory, 256));
+    var encoder: Encoder = .init(try .initBuffer(&table_memory, 256));
 
     const fields = [_]Header{.{ .name = "x", .value = "\x00\x01\x02" }};
     var block_buf: [128]u8 = undefined;
@@ -589,7 +589,7 @@ test "a value that Huffman would expand stays raw" {
 
 test "turning Huffman off writes the raw bytes" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&table_memory, 256));
+    var encoder: Encoder = .init(try .initBuffer(&table_memory, 256));
     encoder.huffman = false;
 
     const fields = [_]Header{.{ .name = ":authority", .value = "www.example.com" }};
@@ -603,10 +603,10 @@ test "fuzz encode: the bound holds and the decoder recovers the fields" {
     try testing.fuzz({}, struct {
         fn run(_: void, smith: *testing.Smith) anyerror!void {
             var encode_memory: TableStorage.Buffer(512) = undefined;
-            var encoder = Encoder.init(try .initBuffer(&encode_memory, 512));
+            var encoder: Encoder = .init(try .initBuffer(&encode_memory, 512));
 
             var decode_memory: TableStorage.Buffer(512) = undefined;
-            var dec = decoder.Decoder.init(try .initBuffer(&decode_memory, 512));
+            var dec: decoder.Decoder = .init(try .initBuffer(&decode_memory, 512));
 
             const max_size: u32 = smith.valueRangeAtMost(u32, 0, 512);
             try encoder.setMaxSize(max_size);
@@ -651,7 +651,7 @@ test "fuzz encode: the bound holds and the decoder recovers the fields" {
 
 test "encodedLen is an upper bound" {
     var table_memory: TableStorage.Buffer(4096) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&table_memory, 4096));
+    var encoder: Encoder = .init(try .initBuffer(&table_memory, 4096));
 
     var block_buf: [1024]u8 = undefined;
     inline for (.{ &request_fields, &response_fields }) |fields| {
@@ -667,9 +667,9 @@ test "encodedLen is an upper bound" {
 
 test "encodeResponse writes typed status, content type, and length" {
     var encoder_memory: TableStorage.Buffer(4096) = undefined;
-    var encoder = Encoder.init(try .initBuffer(&encoder_memory, 4096));
+    var encoder: Encoder = .init(try .initBuffer(&encoder_memory, 4096));
     var decoder_memory: TableStorage.Buffer(4096) = undefined;
-    var dec = decoder.Decoder.init(try .initBuffer(&decoder_memory, 4096));
+    var dec: decoder.Decoder = .init(try .initBuffer(&decoder_memory, 4096));
 
     const response: Response = .{
         .status = .ok,

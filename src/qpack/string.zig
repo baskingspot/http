@@ -12,8 +12,8 @@
 //! one lifetime rule. The HPACK decoder copies for the same reason.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
 
 const Cursor = @import("../Cursor.zig");
 const huffman = @import("../huffman.zig");

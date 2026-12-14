@@ -2,9 +2,9 @@
 
 const std = @import("std");
 const Io = std.Io;
+const mem = std.mem;
 const linux = std.os.linux;
 const posix = std.posix;
-const mem = std.mem;
 
 pub const fd_t = linux.fd_t;
 

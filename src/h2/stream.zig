@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+
 const settings = @import("settings.zig");
 
 pub const Role = settings.Role;
@@ -254,7 +255,7 @@ test "PUSH_PROMISE reserves a new stream" {
 }
 
 test "stream identifiers follow role parity and increase" {
-    var client = Ids.init(.client);
+    var client: Ids = .init(.client);
     try testing.expectEqual(@as(?u31, 1), client.nextLocal());
     try testing.expectEqual(@as(?u31, 3), client.nextLocal());
     try testing.expectEqual(@as(?u31, 5), client.nextLocal());
@@ -266,7 +267,7 @@ test "stream identifiers follow role parity and increase" {
     try testing.expectError(error.InvalidStreamId, client.acceptRemote(6));
     try testing.expectError(error.InvalidStreamId, client.acceptRemote(0));
 
-    var server = Ids.init(.server);
+    var server: Ids = .init(.server);
     try testing.expectEqual(@as(?u31, 2), server.nextLocal());
     try testing.expectEqual(@as(?u31, 4), server.nextLocal());
     try server.acceptRemote(1);

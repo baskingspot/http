@@ -1,7 +1,7 @@
 //! `Content-Length` benchmarks.
 
-const testingx = @import("testingx");
 const http = @import("http");
+const testingx = @import("testingx");
 
 const single = [_][]const u8{"1234"};
 const duplicate = [_][]const u8{ "1234", "1234" };

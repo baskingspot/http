@@ -10,9 +10,9 @@
 //! uses.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const print = std.debug.print;
 
 const http = @import("http");
 const http_tls = http.tls;

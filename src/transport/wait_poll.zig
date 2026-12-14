@@ -1,11 +1,11 @@
 //! poll(2) registration and wait.
 
 const std = @import("std");
-const posix = std.posix;
 const Allocator = std.mem.Allocator;
+const posix = std.posix;
 
-const types = @import("wait.zig");
 const platform = @import("platform_linux.zig");
+const types = @import("wait.zig");
 
 pub const Wait = struct {
     pub const Platform = platform;

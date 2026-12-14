@@ -16,8 +16,8 @@
 //! stream's frame while any frame is partially written.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
 
 /// What a frame does to the connection's framing rules.
 pub const Class = enum {

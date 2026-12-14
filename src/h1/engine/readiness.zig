@@ -6,12 +6,12 @@
 //! completion engine.
 
 const std = @import("std");
-const testing = std.testing;
-const Io = std.Io;
-const ArenaAllocator = std.heap.ArenaAllocator;
-const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const ArenaAllocator = std.heap.ArenaAllocator;
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
 const fd_t = std.posix.fd_t;
+const testing = std.testing;
 
 const common = @import("../../engine/common.zig");
 const stream_mod = @import("../../engine/stream.zig");
@@ -22,6 +22,7 @@ const wait_kqueue_test = @import("../../transport/wait_kqueue.zig");
 const wait_poll_test = @import("../../transport/wait_poll.zig");
 const h1 = @import("../root.zig");
 const api = @import("common.zig");
+
 pub const Exchange = @import("common.zig").Exchange;
 pub const Handler = @import("common.zig").Handler;
 pub const PolicyContext = @import("common.zig").PolicyContext;

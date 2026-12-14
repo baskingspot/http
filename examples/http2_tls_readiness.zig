@@ -8,13 +8,14 @@
 //! the readiness loop owns the socket and the fixed connection slots.
 
 const std = @import("std");
-const builtin = @import("builtin");
-const Io = std.Io;
 const print = std.debug.print;
+const Io = std.Io;
+const builtin = @import("builtin");
 
 const http = @import("http");
 const http_tls = http.tls;
 const tls = @import("tls");
+
 const tls_fixture = @import("tls_fixture.zig");
 
 const Engine = switch (builtin.os.tag) {

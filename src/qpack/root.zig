@@ -16,18 +16,17 @@
 //! `http.prefix_int` and `http.huffman` are the shared primitives; QPACK adds
 //! `prefix_int.decodeWide` for the 62-bit integers RFC 9204 §4.1.1 requires.
 
-pub const static_table = @import("static_table.zig");
-pub const dynamic_table = @import("dynamic_table.zig");
-pub const decoder = @import("decoder.zig");
-pub const encoder = @import("encoder.zig");
-pub const decoder_stream = @import("decoder_stream.zig");
-pub const encoder_stream = @import("encoder_stream.zig");
-pub const string = @import("string.zig");
-
-pub const Decoder = decoder.Decoder;
-pub const Encoder = encoder.Encoder;
-pub const DynamicTable = dynamic_table.DynamicTable;
 pub const TableStorage = @import("../TableStorage.zig");
+pub const decoder = @import("decoder.zig");
+pub const Decoder = decoder.Decoder;
+pub const decoder_stream = @import("decoder_stream.zig");
+pub const dynamic_table = @import("dynamic_table.zig");
+pub const DynamicTable = dynamic_table.DynamicTable;
+pub const encoder = @import("encoder.zig");
+pub const Encoder = encoder.Encoder;
+pub const encoder_stream = @import("encoder_stream.zig");
+pub const static_table = @import("static_table.zig");
+pub const string = @import("string.zig");
 
 test {
     _ = static_table;

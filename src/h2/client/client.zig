@@ -18,22 +18,14 @@
 //! contract; `h1.client.streaming` implements the same contract.
 
 const std = @import("std");
-const Io = std.Io;
-const Allocator = std.mem.Allocator;
-const mem = std.mem;
 const ascii = std.ascii;
 const assert = std.debug.assert;
+const Io = std.Io;
+const mem = std.mem;
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
 const shared = @import("../../client/root.zig");
-pub const Protocol = shared.Protocol;
-pub const Scheme = shared.Scheme;
-pub const Request = shared.Request;
-pub const ResponseHead = shared.ResponseHead;
-pub const Body = shared.Body;
-pub const BodyWriter = shared.BodyWriter;
-pub const Response = shared.Response;
-pub const Config = shared.Config;
 const Header = @import("../../header.zig").Header;
 const Headers = @import("../../header.zig").Headers;
 const hpack = @import("../../hpack/root.zig");
@@ -41,8 +33,17 @@ const Status = @import("../../status.zig").Status;
 const engine = @import("../engine/direct.zig");
 const frame = @import("../frame.zig");
 const session_mod = @import("../session.zig");
-const Session = session_mod.Session;
 const Event = session_mod.Event;
+const Session = session_mod.Session;
+
+pub const Body = shared.Body;
+pub const BodyWriter = shared.BodyWriter;
+pub const Config = shared.Config;
+pub const Protocol = shared.Protocol;
+pub const Request = shared.Request;
+pub const Response = shared.Response;
+pub const ResponseHead = shared.ResponseHead;
+pub const Scheme = shared.Scheme;
 
 pub const RequestState = enum { idle, staged, in_flight, committed };
 
@@ -1560,7 +1561,7 @@ const LimitedWriter = struct {
 
 test "a split header run commits when END_HEADERS fails" {
     var reader = Io.Reader.failing;
-    var limited = LimitedWriter.init();
+    var limited: LimitedWriter = .init();
     limited.limit = 1024 * 1024;
 
     var client: Client = undefined;
@@ -1599,7 +1600,7 @@ test "informational response does not become the final head" {
     var server_used: usize = 0;
 
     var settings_buffer: [64]u8 = undefined;
-    var settings_writer = frame.Writer.init(&settings_buffer);
+    var settings_writer: frame.Writer = .init(&settings_buffer);
     try settings_writer.begin(.settings, 0, 0);
     settings_writer.end();
     const settings_bytes = settings_writer.written();
@@ -1608,12 +1609,12 @@ test "informational response does not become the final head" {
 
     var storage = try hpack.TableStorage.init(testing.allocator, 4096);
     defer storage.deinit(testing.allocator);
-    var encoder = hpack.Encoder.init(storage);
+    var encoder: hpack.Encoder = .init(storage);
     var block_buffer: [1024]u8 = undefined;
     var frame_buffer: [2048]u8 = undefined;
 
     const info = try encoder.encodeResponse(.{ .status = .@"continue" }, &block_buffer);
-    var info_writer = frame.Writer.init(&frame_buffer);
+    var info_writer: frame.Writer = .init(&frame_buffer);
     try info_writer.begin(.headers, frame.flags.end_headers, 1);
     try info_writer.bytes(info);
     info_writer.end();
@@ -1622,7 +1623,7 @@ test "informational response does not become the final head" {
     server_used += info_bytes.len;
 
     const final = try encoder.encodeResponse(.{ .status = .ok }, &block_buffer);
-    var final_writer = frame.Writer.init(&frame_buffer);
+    var final_writer: frame.Writer = .init(&frame_buffer);
     try final_writer.begin(.headers, frame.flags.end_headers, 1);
     try final_writer.bytes(final);
     final_writer.end();

@@ -11,8 +11,8 @@
 //! tests.
 
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
 const http = @import("http");
 const testingx = @import("testingx");

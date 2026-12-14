@@ -8,9 +8,9 @@
 //! HTTP/1.1. The transform is a stand-in for compression or a stream cipher.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const print = std.debug.print;
 
 const http = @import("http");
 const stream = http.stream;

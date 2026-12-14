@@ -4,18 +4,19 @@
 //! and the exchange engine without speaking raw frames by hand.
 
 const std = @import("std");
-const testing = std.testing;
 const Io = std.Io;
+const testing = std.testing;
 
 const http = @import("http");
 const engine = http.h2.engine.direct;
-const Handler = http.h2.engine.Handler;
 const Exchange = http.h2.engine.Exchange;
-const SplitReader = @import("split_reader.zig").SplitReader;
+const Handler = http.h2.engine.Handler;
+
+const IdleReader = @import("split_reader.zig").IdleReader;
 const PendingRecordReader = @import("split_reader.zig").PendingRecordReader;
+const SplitReader = @import("split_reader.zig").SplitReader;
 const StalledReader = @import("split_reader.zig").StalledReader;
 const TrickleReader = @import("split_reader.zig").TrickleReader;
-const IdleReader = @import("split_reader.zig").IdleReader;
 
 const TestApp = struct {
     body: []const u8 = "hello",

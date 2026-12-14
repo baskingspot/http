@@ -11,8 +11,8 @@
 //! next response, and `start` preserves them.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
 
 const Header = @import("../header.zig").Header;
 const Method = @import("../method.zig").Method;

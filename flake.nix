@@ -6,9 +6,6 @@
       url = "github:baskingspot/nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # The shared mattware pin: Go's toolchain selection lives there, and
-    # following baskingspot's input keeps one rev across the org.
-    mattware.follows = "baskingspot/mattware";
   };
 
   outputs =
@@ -26,15 +23,14 @@
         {
           pkgs,
           config,
-          system,
           ...
         }:
         let
           # Project-specific tools. Go builds `tools/hpack-interop`, which
-          # regenerates the HPACK interop fixture. `fromGoMod` takes the
-          # toolchain from the module's go.mod, not from nixpkgs.
+          # regenerates the HPACK interop fixture; the shell's Go is nixpkgs',
+          # and go.mod names the floor.
           project = [
-            (inputs.mattware.packages.${system}.go-bin.fromGoMod ./tools/hpack-interop/go.mod)
+            pkgs.go
             # Cargo builds the reqwest side of `bench/compare`; the versioned
             # binary keeps the comparison reproducible from the flake.
             pkgs.cargo
@@ -45,9 +41,6 @@
             pkgs.openssl.dev
             pkgs.openssl.out
             pkgs.pkg-config
-            # ziglint with the target std's doc comments, so the deprecation
-            # rule checks the minimum supported API surface.
-            config.packages."ziglint-0-17"
           ];
         in
         {
@@ -57,6 +50,8 @@
               config.devShells.docs
               config.devShells."zig-0-17"
             ];
+            # ziglint comes from that 0.17 shell's toolchain set (0.10.1), and
+            # its deprecation rule reads the std that `zig env` names.
             packages = project;
           };
         };

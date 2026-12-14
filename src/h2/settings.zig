@@ -9,8 +9,8 @@
 //! flow-control layer applies the delta to every open stream (§6.9.2).
 
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
 const frame = @import("frame.zig");
 

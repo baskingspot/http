@@ -11,11 +11,11 @@
 const std = @import("std");
 const testing = std.testing;
 
+const content_length = @import("../content_length.zig");
 const Header = @import("../header.zig").Header;
 const Headers = @import("../header.zig").Headers;
 const Method = @import("../method.zig").Method;
 const Status = @import("../status.zig").Status;
-const content_length = @import("../content_length.zig");
 const transfer_encoding = @import("../transfer_encoding.zig");
 const version_mod = @import("../version.zig");
 const Version = version_mod.Version;

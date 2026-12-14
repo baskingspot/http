@@ -36,16 +36,17 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+
 const time = @import("stdx").time;
 
+const common = @import("../../engine/common.zig");
 const Header = @import("../../header.zig").Header;
 const Headers = @import("../../header.zig").Headers;
-const head = @import("../head.zig");
 const frame = @import("../frame.zig");
-const common = @import("../../engine/common.zig");
-pub const stream = @import("../../engine/stream.zig");
+const head = @import("../head.zig");
 
 pub const ResponseOptions = common.ResponseOptions;
+pub const stream = @import("../../engine/stream.zig");
 
 /// A type-erased HTTP/2 handler over this engine's exchange.
 pub const Handler = common.Handler(Exchange);

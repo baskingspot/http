@@ -7,8 +7,8 @@
 //! flushes it as a chunked HTTP/1.1 response.
 
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
+const Io = std.Io;
 
 const http = @import("http");
 const stream = http.stream;

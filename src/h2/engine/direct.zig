@@ -10,8 +10,8 @@
 
 const std = @import("std");
 const Io = std.Io;
-const posix = std.posix;
 const Allocator = std.mem.Allocator;
+const posix = std.posix;
 
 const OptionalFd = @import("stdx").posix.OptionalFd;
 
@@ -19,12 +19,13 @@ const shared = @import("../../engine/common.zig");
 const session_mod = @import("../session.zig");
 const Options = session_mod.Options;
 const common = @import("common.zig");
+const connection_mod = @import("connection.zig");
+const Connection = connection_mod.Connection;
+
 pub const Exchange = common.Exchange;
 pub const Handler = common.Handler;
 pub const Request = common.Request;
 pub const ResponseOptions = common.ResponseOptions;
-const connection_mod = @import("connection.zig");
-const Connection = connection_mod.Connection;
 pub const BodyMode = connection_mod.BodyMode;
 
 // ast-grep-ignore: public-struct-field-default -- options bag; defaults are the policy

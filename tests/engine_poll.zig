@@ -1,15 +1,16 @@
 //! Integration tests for the readiness engines.
 
 const std = @import("std");
-const testing = std.testing;
-const Io = std.Io;
-const builtin = @import("builtin");
-const mem = std.mem;
 const panic = std.debug.panic;
+const Io = std.Io;
+const mem = std.mem;
+const testing = std.testing;
+const builtin = @import("builtin");
 
+const options = @import("engine_options");
 const http = @import("http");
 const h1 = http.h1;
-const options = @import("engine_options");
+
 const engine = if (options.kqueue)
     h1.engine.kqueue
 else if (options.epoll)
@@ -473,7 +474,7 @@ test "poll closes a stalled mid-head at the head deadline" {
 
     var response: [512]u8 = undefined;
     const got = try readAll(stream, h.io, &response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 408 Request Timeout\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 408 Request Timeout\r\n");
 }
 
 test "poll reads a POST body split across writes" {
@@ -556,7 +557,7 @@ test "poll answers a handler that forgets to respond" {
 
     var response: [1024]u8 = undefined;
     const got = try readAll(stream, h.io, &response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 500 Internal Server Error\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 500 Internal Server Error\r\n");
 }
 
 test "poll second listener reports AddressInUse" {
@@ -591,7 +592,7 @@ test "poll serves a body larger than the arena retain limit" {
 
     var response: [1024 * 1024 + 1024]u8 = undefined;
     const got = try readAll(stream, h.io, &response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 200 OK\r\n");
     try testing.expectEqual(1024 * 1024, mem.count(u8, got, "x"));
 }
 
@@ -693,7 +694,7 @@ test "poll a slow reader hits the write deadline" {
 
     var response: [4096]u8 = undefined;
     const got = try readAll(stream, h.io, &response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 200 OK\r\n");
     try testing.expect(got.len < 4 * 1024 * 1024);
     try testing.expect(h.server.slots[0].arena.queryCapacity() <= 16 * 1024);
 }
@@ -727,7 +728,7 @@ test "poll a stalled stream hits the write deadline and closes its source once" 
     var response: [2 * 1024 * 1024]u8 = undefined;
     var head_buffer: [512]u8 = undefined;
     const head = try readHead(stream, h.io, &head_buffer);
-    try testing.expect(mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
+    try testing.expectStringStartsWith(head, "HTTP/1.1 200 OK\r\n");
 
     var send_buffer: c_int = 1024;
     try std.posix.setsockopt(
@@ -765,7 +766,7 @@ test "poll a pending source times out once and releases the only slot" {
 
     var head_buffer: [512]u8 = undefined;
     const head = try readHead(stream, h.io, &head_buffer);
-    try testing.expect(mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
+    try testing.expectStringStartsWith(head, "HTTP/1.1 200 OK\r\n");
 
     var response: [512]u8 = undefined;
     const got = try readAll(stream, h.io, &response);
@@ -784,8 +785,8 @@ test "poll a pending source times out once and releases the only slot" {
     );
     var next_response: [1024]u8 = undefined;
     const next_got = try readAll(next, h.io, &next_response);
-    try testing.expect(mem.startsWith(u8, next_got, "HTTP/1.1 200 OK\r\n"));
-    try testing.expect(mem.endsWith(u8, next_got, "plain\n"));
+    try testing.expectStringStartsWith(next_got, "HTTP/1.1 200 OK\r\n");
+    try testing.expectStringEndsWith(next_got, "plain\n");
     try testing.expectEqual(@as(u32, 1), h.app.stream_closes.load(.acquire));
 }
 
@@ -813,7 +814,7 @@ test "poll a pending source survives a stall shorter than its idle deadline" {
     var response: [512]u8 = undefined;
     const got = try readAll(stream, h.io, &response);
     try testing.expect(mem.find(u8, got, "resumed\n") != null);
-    try testing.expect(mem.endsWith(u8, got, "0\r\n\r\n"));
+    try testing.expectStringEndsWith(got, "0\r\n\r\n");
     try testing.expect(h.app.pulls >= 2);
     try testing.expectEqual(@as(u32, 1), h.app.stream_closes.load(.acquire));
     try testing.expect(h.app.last_error == null);
@@ -869,7 +870,7 @@ test "poll serves a deferred handler" {
     var response: [1024]u8 = undefined;
     const got = try readAll(stream, h.io, &response);
     try testing.expect(mem.find(u8, got, "HTTP/1.1 200 OK") != null);
-    try testing.expect(mem.endsWith(u8, got, "deferred\n"));
+    try testing.expectStringEndsWith(got, "deferred\n");
 }
 
 test "poll keeps a pipelined request across a deferred response" {
@@ -913,7 +914,7 @@ test "poll serves a deferred timeout" {
     var response: [1024]u8 = undefined;
     const got = try readAll(stream, h.io, &response);
     try testing.expect(mem.find(u8, got, "HTTP/1.1 503 Service Unavailable") != null);
-    try testing.expect(mem.endsWith(u8, got, "timed out\n"));
+    try testing.expectStringEndsWith(got, "timed out\n");
 }
 
 test "poll listener honors TCP_DEFER_ACCEPT" {
@@ -966,7 +967,7 @@ test "poll lets the application shape a framing rejection" {
     const got = try readAll(stream, h.io, &response);
     try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 400 Bad Request\r\n") != false);
     try testing.expect(mem.find(u8, got, "Content-Type: application/json") != null);
-    try testing.expect(mem.endsWith(u8, got, "{\"error\":501}\n"));
+    try testing.expectStringEndsWith(got, "{\"error\":501}\n");
 }
 
 test "poll streams chunked and keeps the connection alive" {
@@ -1004,9 +1005,9 @@ test "poll streams close-delimited on HTTP/1.0" {
 
     var response: [2048]u8 = undefined;
     const got = try readAll(stream, h.io, &response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.0 200 OK\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.0 200 OK\r\n");
     try testing.expect(mem.find(u8, got, "Transfer-Encoding") == null);
-    try testing.expect(mem.endsWith(u8, got, "one\ntwo\n"));
+    try testing.expectStringEndsWith(got, "one\ntwo\n");
 }
 
 test "poll does not pull a stream for HEAD, 204, or 304" {
@@ -1049,7 +1050,7 @@ test "poll uses Content-Length for a known-length stream" {
     const got = try readAll(stream, h.io, &response);
     try testing.expect(mem.find(u8, got, "Content-Length: 8") != null);
     try testing.expect(mem.find(u8, got, "Transfer-Encoding") == null);
-    try testing.expect(mem.endsWith(u8, got, "one\ntwo\n"));
+    try testing.expectStringEndsWith(got, "one\ntwo\n");
 }
 
 test "poll closes a known-length stream on underrun and overrun" {
@@ -1070,7 +1071,7 @@ test "poll closes a known-length stream on underrun and overrun" {
 
         var response: [2048]u8 = undefined;
         const got = try readAll(stream, h.io, &response);
-        try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
+        try testing.expectStringStartsWith(got, "HTTP/1.1 200 OK\r\n");
         try testing.expectEqual(1, mem.count(u8, got, "HTTP/1.1"));
         try testing.expect(mem.find(u8, got, "abcdef") == null);
     }

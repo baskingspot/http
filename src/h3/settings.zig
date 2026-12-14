@@ -13,8 +13,8 @@
 const std = @import("std");
 const testing = std.testing;
 
-const frame = @import("frame.zig");
 const varint = @import("../varint.zig");
+const frame = @import("frame.zig");
 
 pub const ApplyError = error{
     /// A setting reserved from HTTP/2 (0x02..0x05).
@@ -149,7 +149,7 @@ test "apply reads the three settings" {
     });
 
     var frame_buf: [512]u8 = undefined;
-    var values = Values.zero();
+    var values: Values = .zero();
     try apply(&values, try parsePayload(&frame_buf, payload));
     try testing.expectEqual(@as(u62, 220), values.qpack_max_table_capacity);
     try testing.expectEqual(@as(?u62, 100), values.max_field_section_size);
@@ -158,7 +158,7 @@ test "apply reads the three settings" {
 
 test "a duplicate, a reserved HTTP/2 id, and an unknown id" {
     var frame_buf: [512]u8 = undefined;
-    var values = Values.zero();
+    var values: Values = .zero();
 
     try testing.expectError(
         error.DuplicateSetting,

@@ -12,13 +12,13 @@
 //! `std.heap.FixedBufferAllocator`; the pools reuse records and chunks.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
+const testing = std.testing;
 
-const Headers = @import("../header.zig").Headers;
 const Header = @import("../header.zig").Header;
+const Headers = @import("../header.zig").Headers;
 const hpack = @import("../hpack/root.zig");
 const response_mod = @import("../response.zig");
 const Response = response_mod.Response;
@@ -1746,7 +1746,7 @@ test "the first frame must be SETTINGS" {
     _ = server.receive(frame.preface);
     var ping: [8]u8 = @splat(0);
     var buf: [32]u8 = undefined;
-    var writer = frame.Writer.init(&buf);
+    var writer: frame.Writer = .init(&buf);
     try writer.begin(.ping, 0, 0);
     try writer.bytes(&ping);
     writer.end();
@@ -2131,7 +2131,7 @@ fn cveApply(session: *Session, bytes: []const u8) !void {
 
 fn cveSettingsInitialWindow(session: *Session, value: u32) !void {
     var buf: [15]u8 = undefined;
-    var writer = frame.Writer.init(&buf);
+    var writer: frame.Writer = .init(&buf);
     try writer.begin(.settings, 0, 0);
     try writer.int(u16, @backingInt(frame.SettingId.initial_window_size));
     try writer.int(u32, value);
@@ -2141,7 +2141,7 @@ fn cveSettingsInitialWindow(session: *Session, value: u32) !void {
 
 fn cveWindowUpdate(session: *Session, stream_id: u31, increment: u31) !void {
     var buf: [13]u8 = undefined;
-    var writer = frame.Writer.init(&buf);
+    var writer: frame.Writer = .init(&buf);
     try writer.begin(.window_update, 0, stream_id);
     try writer.int(u32, increment);
     writer.end();
@@ -2150,7 +2150,7 @@ fn cveWindowUpdate(session: *Session, stream_id: u31, increment: u31) !void {
 
 fn cveReset(session: *Session, stream_id: u31, code: frame.ErrorCode) !void {
     var buf: [13]u8 = undefined;
-    var writer = frame.Writer.init(&buf);
+    var writer: frame.Writer = .init(&buf);
     try writer.begin(.rst_stream, 0, stream_id);
     try writer.int(u32, @backingInt(code));
     writer.end();
@@ -2210,7 +2210,7 @@ test "the nginx2root window sequence cannot overrun the send window" {
     // a connection flow-control error here. Feed the frame without applying
     // its event, because the error is the event under test.
     var over_buf: [13]u8 = undefined;
-    var over = frame.Writer.init(&over_buf);
+    var over: frame.Writer = .init(&over_buf);
     try over.begin(.window_update, 0, 0);
     try over.int(u32, 1);
     over.end();
@@ -2241,7 +2241,7 @@ test "a closed stream rejects DATA with STREAM_CLOSED" {
     _ = (try client.nextEvent(testing.allocator)).?;
 
     var raw: [32]u8 = undefined;
-    var writer = frame.Writer.init(&raw);
+    var writer: frame.Writer = .init(&raw);
     try writer.begin(.data, 0, id);
     try writer.bytes("x");
     writer.end();
@@ -2280,7 +2280,7 @@ test "a refused stream keeps its DATA out of the connection" {
     _ = (try server.nextEvent(testing.allocator)).?;
 
     var raw: [32]u8 = undefined;
-    var writer = frame.Writer.init(&raw);
+    var writer: frame.Writer = .init(&raw);
     try writer.begin(.headers, frame.flags.end_headers, 3);
     writer.end();
     _ = server.receive(writer.written());
@@ -2326,7 +2326,7 @@ test "a normal closed stream rejects HEADERS as a connection error" {
     _ = (try client.nextEvent(testing.allocator)).?;
 
     var raw: [32]u8 = undefined;
-    var writer = frame.Writer.init(&raw);
+    var writer: frame.Writer = .init(&raw);
     try writer.begin(.headers, frame.flags.end_headers, id);
     writer.end();
     _ = server.receive(writer.written());
@@ -2353,7 +2353,7 @@ test "a reset stream rejects HEADERS with STREAM_CLOSED" {
     _ = (try server.nextEvent(testing.allocator)).?;
 
     var raw: [32]u8 = undefined;
-    var writer = frame.Writer.init(&raw);
+    var writer: frame.Writer = .init(&raw);
     try writer.begin(.headers, frame.flags.end_headers, id);
     writer.end();
     _ = server.receive(writer.written());
@@ -2506,7 +2506,7 @@ fn feedTrailers(
         var flags: u8 = 0;
         if (offset == 0) flags |= frame.flags.end_stream;
         if (offset + len == block.len) flags |= frame.flags.end_headers;
-        var writer = frame.Writer.init(&buf);
+        var writer: frame.Writer = .init(&buf);
         try writer.begin(if (offset == 0) .headers else .continuation, flags, id);
         try writer.bytes(block[offset..][0..len]);
         writer.end();
@@ -2695,7 +2695,7 @@ test "a PRIORITY self-dependency is a stream error" {
     _ = (try server.nextEvent(testing.allocator)).?;
 
     var raw: [16]u8 = undefined;
-    var writer = frame.Writer.init(&raw);
+    var writer: frame.Writer = .init(&raw);
     try writer.begin(.priority, 0, id);
     try writer.int(u32, id);
     try writer.byte(0);
@@ -2721,7 +2721,7 @@ test "trailers without END_STREAM are a stream error" {
     _ = (try server.nextEvent(testing.allocator)).?;
 
     var raw: [16]u8 = undefined;
-    var writer = frame.Writer.init(&raw);
+    var writer: frame.Writer = .init(&raw);
     try writer.begin(.headers, frame.flags.end_headers, id);
     writer.end();
     _ = server.receive(writer.written());
@@ -2741,7 +2741,7 @@ test "a SETTINGS update is visible to the application" {
     try handshake(&client, &server, testing.allocator);
 
     var raw: [16]u8 = undefined;
-    var writer = frame.Writer.init(&raw);
+    var writer: frame.Writer = .init(&raw);
     try writer.begin(.settings, 0, 0);
     try writer.int(u16, @backingInt(frame.SettingId.initial_window_size));
     try writer.int(u32, 100);
@@ -2816,7 +2816,7 @@ test "a malformed HPACK block is a connection error" {
     try handshake(&client, &server, testing.allocator);
 
     var raw: [16]u8 = undefined;
-    var writer = frame.Writer.init(&raw);
+    var writer: frame.Writer = .init(&raw);
     try writer.begin(.headers, frame.flags.end_headers, 1);
     try writer.byte(0);
     writer.end();
@@ -2953,7 +2953,7 @@ test "HEADERS on a half-closed remote stream is STREAM_CLOSED" {
     _ = (try server.nextEvent(testing.allocator)).?;
 
     var raw: [16]u8 = undefined;
-    var writer = frame.Writer.init(&raw);
+    var writer: frame.Writer = .init(&raw);
     try writer.begin(
         .headers,
         frame.flags.end_headers | frame.flags.end_stream,

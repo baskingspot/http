@@ -8,10 +8,10 @@
 //! stream.
 
 const std = @import("std");
-const Io = std.Io;
-const testing = std.testing;
-const Allocator = std.mem.Allocator;
 const ascii = std.ascii;
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
 
 const common = @import("../../client/common.zig");
 const Header = @import("../../header.zig").Header;
@@ -19,14 +19,14 @@ const Headers = @import("../../header.zig").Headers;
 const Method = @import("../../method.zig").Method;
 const h1 = @import("../root.zig");
 
-pub const Request = common.Request;
-pub const ResponseHead = common.ResponseHead;
 pub const Body = common.Body;
+pub const Config = common.Config;
+pub const Local = common.Local;
 pub const Outcome = common.Outcome;
 pub const ReadCause = common.ReadCause;
-pub const Local = common.Local;
+pub const Request = common.Request;
 pub const Response = common.Response;
-pub const Config = common.Config;
+pub const ResponseHead = common.ResponseHead;
 
 const body_vtable: Body.VTable = .{
     .outcome = Client.bodyOutcome,
@@ -965,5 +965,5 @@ test "a streamed request body is chunked and ends with the last chunk" {
     const wire = writer.buffered();
     try testing.expect(std.mem.find(u8, wire, "Transfer-Encoding: chunked") != null);
     try testing.expect(std.mem.find(u8, wire, "\r\n5\r\nhello\r\n") != null);
-    try testing.expect(std.mem.endsWith(u8, wire, "0\r\n\r\n"));
+    try testing.expectStringEndsWith(wire, "0\r\n\r\n");
 }

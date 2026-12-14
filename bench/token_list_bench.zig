@@ -1,7 +1,7 @@
 //! Token-list benchmarks.
 
-const testingx = @import("testingx");
 const http = @import("http");
+const testingx = @import("testingx");
 
 const short = "keep-alive, Upgrade";
 const long = "keep-alive, Upgrade, TE, trailer, close, HTTP2-Settings, proxy-authorization";

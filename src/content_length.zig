@@ -15,10 +15,10 @@
 //! to the caller that sees both fields.
 
 const std = @import("std");
+const fmt = std.fmt;
+const math = std.math;
 const mem = std.mem;
 const testing = std.testing;
-const math = std.math;
-const fmt = std.fmt;
 
 const atoi = @import("stdx").fmt.atoi;
 

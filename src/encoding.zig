@@ -22,9 +22,9 @@
 
 const std = @import("std");
 const ascii = std.ascii;
-const testing = std.testing;
-const mem = std.mem;
 const fmt = std.fmt;
+const mem = std.mem;
+const testing = std.testing;
 
 const ows = @import("ows.zig");
 

@@ -10,9 +10,9 @@
 //! seven bits is an error, and padding must be the leading bits of EOS.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const mem = std.mem;
+const testing = std.testing;
 
 const Cursor = @import("Cursor.zig");
 

@@ -5,6 +5,8 @@
 //! anchor is dropped silently rather than reported.
 
 const std = @import("std");
+const testing = std.testing;
+
 const tls_nonblocking = @import("tls_nonblocking");
 
 /// A trust store, as `tls.certificate.Policy` expects one.
@@ -16,8 +18,6 @@ pub const Bundle = std.crypto.Certificate.Bundle;
 /// returned bundle and must call `deinit`. Any failure discards a partial
 /// store; `error.NoTrustAnchors` means nothing usable loaded.
 pub const build = tls_nonblocking.anchors.build;
-
-const testing = std.testing;
 
 // The public test certificate from `baskingspot/tls`, valid 2026-06-01 to
 // 2036-05-29. Not a deployment identity.

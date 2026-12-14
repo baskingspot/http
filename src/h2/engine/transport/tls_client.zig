@@ -17,23 +17,22 @@
 //!   output now, not the only time it can have it.
 
 const std = @import("std");
+const Bundle = std.crypto.Certificate.Bundle;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const fd_t = std.posix.fd_t;
 
 const tls = @import("tls");
-const tls_nonblocking = @import("tls_nonblocking");
-
-const http = @import("../../../root.zig");
-const wait = http.h2.engine.wait;
-const common = http.h2.engine.transport;
-const Event = common.Event;
-
-const Client = tls_nonblocking.Client;
-const Server = tls_nonblocking.Server;
 const Handshake = tls.ClientHandshake;
 const ServerHandshake = tls.ServerHandshake;
-const Bundle = std.crypto.Certificate.Bundle;
+const tls_nonblocking = @import("tls_nonblocking");
+const Client = tls_nonblocking.Client;
+const Server = tls_nonblocking.Server;
+
+const http = @import("../../../root.zig");
+const common = http.h2.engine.transport;
+const Event = common.Event;
+const wait = http.h2.engine.wait;
 
 pub const Transport = struct {
     // ast-grep-ignore: public-struct-field-default -- options bag; alpn defaults to h2

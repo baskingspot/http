@@ -41,21 +41,22 @@
 //! with the table in step.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
 
 const Cursor = @import("../Cursor.zig");
 const Header = @import("../header.zig").Header;
 const Headers = @import("../header.zig").Headers;
 const huffman = @import("../huffman.zig");
 const prefix_int = @import("../prefix_int.zig");
+const TableStorage = @import("../TableStorage.zig");
+const Slot = TableStorage.Slot;
 const dynamic_table = @import("dynamic_table.zig");
 const DynamicTable = dynamic_table.DynamicTable;
 const static_table = @import("static_table.zig");
+
 /// The first dynamic index. Static indices are 1..61, dynamic start at 62.
 pub const first_dynamic = static_table.first_dynamic;
-const TableStorage = @import("../TableStorage.zig");
-const Slot = TableStorage.Slot;
 
 pub const Error = error{
     /// The block ends inside a representation or a string.
@@ -348,7 +349,7 @@ const request_fields = [_]Header{
 
 test "C.2.1: literal with indexing adds the entry (RFC 7541 §6.2.1)" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 256));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 256));
 
     var out: [4]Header = undefined;
     var out_bytes: [256]u8 = undefined;
@@ -366,7 +367,7 @@ test "C.2.1: literal with indexing adds the entry (RFC 7541 §6.2.1)" {
 
 test "C.2.2: literal without indexing leaves the table alone (RFC 7541 §6.2.2)" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 256));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 256));
 
     var out: [4]Header = undefined;
     var out_bytes: [256]u8 = undefined;
@@ -378,7 +379,7 @@ test "C.2.2: literal without indexing leaves the table alone (RFC 7541 §6.2.2)"
 
 test "C.2.3: never indexed leaves the table alone and sets the flag (RFC 7541 §6.2.3)" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 256));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 256));
 
     var out: [4]Header = undefined;
     var out_bytes: [256]u8 = undefined;
@@ -397,7 +398,7 @@ test "C.2.3: never indexed leaves the table alone and sets the flag (RFC 7541 §
 
 test "C.2.4: an indexed field borrows nothing and returns a copy (RFC 7541 §6.1)" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 256));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 256));
 
     var out: [4]Header = undefined;
     var out_bytes: [256]u8 = undefined;
@@ -407,7 +408,7 @@ test "C.2.4: an indexed field borrows nothing and returns a copy (RFC 7541 §6.1
     try expectFields(headers, &.{.{ .name = ":method", .value = "GET" }});
     try testing.expect(!flags[0]);
     try testing.expect(decoder.table.isEmpty());
-    try testing.expect(std.mem.startsWith(u8, headers.items[0].name, ":method"));
+    try testing.expectStringStartsWith(headers.items[0].name, ":method");
     try testing.expectEqual(
         @intFromPtr(&out_bytes),
         @intFromPtr(headers.items[0].name.ptr),
@@ -416,7 +417,7 @@ test "C.2.4: an indexed field borrows nothing and returns a copy (RFC 7541 §6.1
 
 test "C.3: three requests on one connection, no Huffman (RFC 7541 Appendix C.3)" {
     var table_memory: TableStorage.Buffer(4096) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 4096));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 4096));
 
     var out: [8]Header = undefined;
     var out_bytes: [512]u8 = undefined;
@@ -455,7 +456,7 @@ test "C.3: three requests on one connection, no Huffman (RFC 7541 Appendix C.3)"
 
 test "C.4: the same requests with Huffman coding (RFC 7541 Appendix C.4)" {
     var table_memory: TableStorage.Buffer(4096) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 4096));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 4096));
 
     var out: [8]Header = undefined;
     var out_bytes: [512]u8 = undefined;
@@ -498,7 +499,7 @@ test "C.4: the same requests with Huffman coding (RFC 7541 Appendix C.4)" {
 
 test "C.5: three responses with a 256-byte table, no Huffman (RFC 7541 Appendix C.5)" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 256));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 256));
 
     var out: [8]Header = undefined;
     var out_bytes: [512]u8 = undefined;
@@ -561,7 +562,7 @@ test "C.5: three responses with a 256-byte table, no Huffman (RFC 7541 Appendix 
 
 test "C.6: the same responses with Huffman coding (RFC 7541 Appendix C.6)" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 256));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 256));
 
     var out: [8]Header = undefined;
     var out_bytes: [512]u8 = undefined;
@@ -620,7 +621,7 @@ test "C.6: the same responses with Huffman coding (RFC 7541 Appendix C.6)" {
 
 test "a size update is accepted only before the first field (RFC 7541 §4.2)" {
     var table_memory: TableStorage.Buffer(128) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 128));
 
     var out: [4]Header = undefined;
     var out_bytes: [128]u8 = undefined;
@@ -637,7 +638,7 @@ test "a size update is accepted only before the first field (RFC 7541 §4.2)" {
 
 test "a size update above our advertised size is an error (RFC 7541 §6.3)" {
     var table_memory: TableStorage.Buffer(64) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 64));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 64));
 
     var out: [4]Header = undefined;
     var out_bytes: [128]u8 = undefined;
@@ -651,7 +652,7 @@ test "a size update above our advertised size is an error (RFC 7541 §6.3)" {
 
 test "index 0 and an index past the tables are errors (RFC 7541 §6.1)" {
     var table_memory: TableStorage.Buffer(128) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 128));
 
     var out: [4]Header = undefined;
     var out_bytes: [128]u8 = undefined;
@@ -669,7 +670,7 @@ test "index 0 and an index past the tables are errors (RFC 7541 §6.1)" {
 
 test "a block that ends before a string is truncated, not out of bounds" {
     var table_memory: TableStorage.Buffer(128) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 128));
 
     var out: [4]Header = undefined;
     var out_bytes: [128]u8 = undefined;
@@ -683,7 +684,7 @@ test "a block that ends before a string is truncated, not out of bounds" {
 
 test "a truncated block and an oversized integer are errors" {
     var table_memory: TableStorage.Buffer(128) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 128));
 
     var out: [4]Header = undefined;
     var out_bytes: [128]u8 = undefined;
@@ -703,7 +704,7 @@ test "a truncated block and an oversized integer are errors" {
 
 test "bad Huffman data is an error, and the caller's space is separate" {
     var table_memory: TableStorage.Buffer(128) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 128));
 
     var out: [4]Header = undefined;
     var out_bytes: [128]u8 = undefined;
@@ -734,7 +735,7 @@ test "bad Huffman data is an error, and the caller's space is separate" {
 
 test "a local error after the whole block is read keeps the decoder usable" {
     var table_memory: TableStorage.Buffer(64) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 64));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 64));
 
     var out: [1]Header = undefined;
     var out_bytes: [64]u8 = undefined;
@@ -763,7 +764,7 @@ test "invalid HPACK after a local error, in the dropped path, poisons" {
     };
     for (tails, wants) |tail, want| {
         var table_memory: TableStorage.Buffer(64) = undefined;
-        var decoder = Decoder.init(try .initBuffer(&table_memory, 64));
+        var decoder: Decoder = .init(try .initBuffer(&table_memory, 64));
         var block: [16]u8 = undefined;
         const joined = try std.mem.print(&block, "\x82\x86{s}", .{tail});
         try testing.expectError(want, decoder.decode(joined, &out, &out_bytes));
@@ -774,7 +775,7 @@ test "invalid HPACK after a local error, in the dropped path, poisons" {
 
 test "a full field array drops the fields and keeps the table in step" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 256));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 256));
 
     var out: [1]Header = undefined;
     var out_bytes: [256]u8 = undefined;
@@ -798,7 +799,7 @@ test "a full output buffer drops the fields and keeps the table in step" {
     // A 64-byte table takes an entry of up to 32 bytes, which is all the
     // out_bytes it needs to stage one.
     var table_memory: TableStorage.Buffer(64) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 64));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 64));
 
     var out: [8]Header = undefined;
     var out_bytes: [32]u8 = undefined;
@@ -816,7 +817,7 @@ test "a full output buffer drops the fields and keeps the table in step" {
 
 test "an entry above the maximum after the output runs out empties the table (RFC 7541 §4.4)" {
     var table_memory: TableStorage.Buffer(64) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 64));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 64));
 
     var out: [8]Header = undefined;
     var out_bytes: [32]u8 = undefined;
@@ -835,7 +836,7 @@ test "an entry above the maximum after the output runs out empties the table (RF
 
 test "a decoding error after the fields run out still wins" {
     var table_memory: TableStorage.Buffer(64) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 64));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 64));
 
     var out: [1]Header = undefined;
     var out_bytes: [32]u8 = undefined;
@@ -876,12 +877,12 @@ test "out_bytes smaller than the largest entry stops at a local error" {
     const block = "\x82\x40\x01a\x011";
 
     var roomy_memory: TableStorage.Buffer(64) = undefined;
-    var roomy = Decoder.init(try .initBuffer(&roomy_memory, 64));
+    var roomy: Decoder = .init(try .initBuffer(&roomy_memory, 64));
     try testing.expectError(error.TooManyHeaders, roomy.decode(block, &out, &out_bytes));
     try testing.expectEqual(@as(usize, 1), roomy.table.count);
 
     var short_memory: TableStorage.Buffer(64) = undefined;
-    var short = Decoder.init(try .initBuffer(&short_memory, 64));
+    var short: Decoder = .init(try .initBuffer(&short_memory, 64));
     try testing.expectError(error.TooManyHeaders, short.decode(block, &out, out_bytes[0..31]));
     try testing.expect(short.table.isEmpty());
     // The block stopped early, so no later block may use the table, even a
@@ -893,7 +894,7 @@ test "out_bytes smaller than the largest entry stops at a local error" {
 
 test "the never-indexed flag is recorded for every field" {
     var table_memory: TableStorage.Buffer(128) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 128));
 
     var out: [4]Header = undefined;
     var out_bytes: [256]u8 = undefined;
@@ -916,7 +917,7 @@ test "the never-indexed flag is recorded for every field" {
 
 test "every field lives in out_bytes, whatever table it came from" {
     var table_memory: TableStorage.Buffer(256) = undefined;
-    var decoder = Decoder.init(try .initBuffer(&table_memory, 256));
+    var decoder: Decoder = .init(try .initBuffer(&table_memory, 256));
 
     var out: [4]Header = undefined;
     var out_bytes: [256]u8 = undefined;
@@ -945,7 +946,7 @@ test "fuzz decoding: arbitrary blocks never overrun the outputs" {
             const block = block_buf[0..smith.slice(&block_buf)];
 
             var table_memory: TableStorage.Buffer(256) = undefined;
-            var decoder = Decoder.init(try .initBuffer(&table_memory, 256));
+            var decoder: Decoder = .init(try .initBuffer(&table_memory, 256));
 
             var out: [8]Header = undefined;
             var out_bytes: [512]u8 = undefined;
@@ -1005,7 +1006,7 @@ test "fuzz decoding: arrays that run out leave the table a roomy decode leaves" 
             const block = block_buf[0..smith.slice(&block_buf)];
 
             var roomy_memory: TableStorage.Buffer(256) = undefined;
-            var roomy = Decoder.init(try .initBuffer(&roomy_memory, 256));
+            var roomy: Decoder = .init(try .initBuffer(&roomy_memory, 256));
             var roomy_out: [128]Header = undefined;
             var roomy_bytes: [8192]u8 = undefined;
             const want = roomy.decode(block, &roomy_out, &roomy_bytes);
@@ -1013,7 +1014,7 @@ test "fuzz decoding: arrays that run out leave the table a roomy decode leaves" 
             // Two fields, and the least out_bytes that keeps a 256-byte
             // table in step.
             var tight_memory: TableStorage.Buffer(256) = undefined;
-            var tight = Decoder.init(try .initBuffer(&tight_memory, 256));
+            var tight: Decoder = .init(try .initBuffer(&tight_memory, 256));
             var tight_out: [2]Header = undefined;
             var tight_bytes: [256 - 32]u8 = undefined;
             const got = tight.decode(block, &tight_out, &tight_bytes);
@@ -1063,7 +1064,7 @@ test "fuzz decoding: arrays that run out leave the table a roomy decode leaves" 
 test "an allocated TableStorage decodes" {
     var storage = try TableStorage.init(testing.allocator, 4096);
     defer storage.deinit(testing.allocator);
-    var decoder = Decoder.init(storage);
+    var decoder: Decoder = .init(storage);
 
     var out: [4]Header = undefined;
     var out_bytes: [256]u8 = undefined;

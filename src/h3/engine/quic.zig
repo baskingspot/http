@@ -10,18 +10,19 @@
 //! ids, and then accepts peer streams until the connection closes.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const assert = std.debug.assert;
 
 const quic_io = @import("quic-io");
-const session_mod = @import("../session.zig");
-const Session = session_mod.Session;
-const head = @import("../head.zig");
-const error_code = @import("../error_code.zig");
+
 const Header = @import("../../header.zig").Header;
 const Method = @import("../../method.zig").Method;
 const Status = @import("../../status.zig").Status;
+const error_code = @import("../error_code.zig");
+const head = @import("../head.zig");
+const session_mod = @import("../session.zig");
+const Session = session_mod.Session;
 
 pub fn Engine(comptime limits: quic_io.SizingLimits) type {
     return struct {

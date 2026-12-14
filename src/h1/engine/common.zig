@@ -4,15 +4,15 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-const Status = @import("../../status.zig").Status;
-pub const Rejection = h1.ServerConn.Rejection;
-const h1 = @import("../root.zig");
 const common = @import("../../engine/common.zig");
 const stream = @import("../../engine/stream.zig");
+const Status = @import("../../status.zig").Status;
+const h1 = @import("../root.zig");
 
-pub const ResponseOptions = common.ResponseOptions;
 pub const PolicyContext = common.PolicyContext;
 pub const PolicyResponse = common.PolicyResponse;
+pub const ResponseOptions = common.ResponseOptions;
+pub const Rejection = h1.ServerConn.Rejection;
 
 /// One request/response exchange handed to the application.
 // ast-grep-ignore: public-struct-field-default -- defer support is an engine capability

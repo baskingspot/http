@@ -10,8 +10,8 @@
 //! carries its own phrase table.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
 
 pub const Status = enum(u10) {
     @"continue" = 100, // RFC 9110 §15.2.1

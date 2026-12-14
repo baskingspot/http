@@ -14,18 +14,18 @@
 //! the field. `decodeFlags` reports it in a parallel array; `decode` drops it.
 
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
 const Cursor = @import("../Cursor.zig");
 const Header = @import("../header.zig").Header;
 const Headers = @import("../header.zig").Headers;
 const prefix_int = @import("../prefix_int.zig");
-const static_table = @import("static_table.zig");
-const string = @import("string.zig");
+const TableStorage = @import("../TableStorage.zig");
 const dynamic_table = @import("dynamic_table.zig");
 const DynamicTable = dynamic_table.DynamicTable;
-const TableStorage = @import("../TableStorage.zig");
+const static_table = @import("static_table.zig");
+const string = @import("string.zig");
 
 pub const Error = error{
     /// The block ended inside the prefix or a field line.
@@ -292,7 +292,7 @@ fn copyBytes(out_bytes: []u8, used: *usize, bytes: []const u8) Error![]const u8 
 
 test "RFC 9204 Appendix B.1, a literal line with a static name reference" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
 
     const block = [_]u8{
         0x00, 0x00, // Required Insert Count = 0, Base = 0
@@ -316,7 +316,7 @@ test "RFC 9204 Appendix B.1, a literal line with a static name reference" {
 
 test "RFC 9204 Appendix B.2, two post-base indexed lines" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
     try decoder.table.setCapacity(220);
     try decoder.table.insert(":authority", "www.example.com");
     try decoder.table.insert(":path", "/sample/path");
@@ -335,7 +335,7 @@ test "RFC 9204 Appendix B.2, two post-base indexed lines" {
 
 test "RFC 9204 Appendix B.4, relative and static lines after a duplicate" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
     try decoder.table.setCapacity(220);
     try decoder.table.insert(":authority", "www.example.com");
     try decoder.table.insert(":path", "/sample/path");
@@ -359,7 +359,7 @@ test "RFC 9204 Appendix B.4, relative and static lines after a duplicate" {
 
 test "a section ahead of the table is blocked and changes nothing" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
 
     // MaxEntries = 6, so Required Insert Count 1 encodes as 2.
     const block = [_]u8{ 0x02, 0x00 };
@@ -393,7 +393,7 @@ fn decodeOne(
 
 test "the five field-line representations decode" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
     try decoder.table.setCapacity(220);
     try decoder.table.insert("x-name", "x-value"); // absolute 0
     try decoder.table.insert("y-name", "y-value"); // absolute 1
@@ -455,7 +455,7 @@ test "the five field-line representations decode" {
 
 test "the N bit reaches decodeFlags" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
 
     // Literal with a literal name, N=1: 001 N H len=1, "a", value "b".
     const block = [_]u8{ 0x00, 0x00, 0x31, 'a', 0x01, 'b' };
@@ -470,7 +470,7 @@ test "the N bit reaches decodeFlags" {
 
 test "an impossible Required Insert Count is InvalidPrefix" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
 
     // MaxEntries = 6, FullRange = 12; 13 cannot be produced.
     const block = [_]u8{ 0x0d, 0x00 };
@@ -481,7 +481,7 @@ test "an impossible Required Insert Count is InvalidPrefix" {
 
 test "a negative Base below zero is InvalidBase" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
 
     // Required Insert Count 0, sign 1, Delta Base 0.
     const block = [_]u8{ 0x00, 0x80 };
@@ -492,7 +492,7 @@ test "a negative Base below zero is InvalidBase" {
 
 test "a reference to a missing entry is InvalidIndex" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
 
     // Indexed static 99 does not exist.
     const static_block = [_]u8{ 0x00, 0x00, 0xff, 0x24 };
@@ -507,7 +507,7 @@ test "a reference to a missing entry is InvalidIndex" {
 
 test "a dynamic reference above the Required Insert Count is InvalidIndex" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
     try decoder.table.setCapacity(220);
     try decoder.table.insert("x-name", "x-value"); // absolute 0
     try decoder.table.insert("y-name", "y-value"); // absolute 1
@@ -528,7 +528,7 @@ test "a dynamic reference above the Required Insert Count is InvalidIndex" {
 
 test "a field larger than the output is NoSpace" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 220));
+    var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 220));
 
     const block = [_]u8{ 0x00, 0x00, 0x20, 0x05, 'n', 'a', 'm', 'e', 'v' };
     var out: [4]Header = undefined;
@@ -540,7 +540,7 @@ test "fuzz the field-section decoder" {
     try testing.fuzz({}, struct {
         fn run(_: void, smith: *testing.Smith) anyerror!void {
             var memory: TableStorage.Buffer(256) = undefined;
-            var decoder = Decoder.init(try TableStorage.initBuffer(&memory, 256));
+            var decoder: Decoder = .init(try TableStorage.initBuffer(&memory, 256));
             decoder.table.setCapacity(256) catch unreachable;
 
             var input: [128]u8 = undefined;

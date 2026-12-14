@@ -11,16 +11,16 @@
 //! here; the caller decides where the combined value lives.
 
 const std = @import("std");
-const simd = @import("simd.zig");
-const testing = std.testing;
-const mem = std.mem;
 const ascii = std.ascii;
+const mem = std.mem;
 const stringToEnum = std.meta.stringToEnum;
+const testing = std.testing;
 
 const Header = @import("header.zig").Header;
 const Headers = @import("header.zig").Headers;
 const Method = @import("method.zig").Method;
 const response_mod = @import("response.zig");
+const simd = @import("simd.zig");
 const Status = @import("status.zig").Status;
 
 pub const Error = error{

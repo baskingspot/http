@@ -11,9 +11,9 @@ pub const engine = @import("engine/root.zig");
 pub const error_code = @import("error_code.zig");
 pub const frame = @import("frame.zig");
 pub const head = @import("head.zig");
-pub const settings = @import("settings.zig");
 pub const session = @import("session.zig");
 pub const Session = session.Session;
+pub const settings = @import("settings.zig");
 
 test {
     _ = control;

@@ -6,12 +6,13 @@
 
 const std = @import("std");
 const Io = std.Io;
-const testing = std.testing;
-const Allocator = std.mem.Allocator;
 const math = std.math;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
 
 const Header = @import("../header.zig").Header;
 const Status = @import("../status.zig").Status;
+
 pub const stream = @import("stream.zig");
 
 /// Why the connection machine selected a rejection. Statuses stay the same;

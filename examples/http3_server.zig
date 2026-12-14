@@ -16,10 +16,10 @@
 //! ```
 
 const std = @import("std");
+const build_options = @import("build_options");
 
 const http = @import("http");
 const quic_io = @import("quic-io");
-const build_options = @import("build_options");
 
 const limits: quic_io.SizingLimits = .{
     .streams = 16,

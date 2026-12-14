@@ -2,10 +2,10 @@
 //! GET-heavy stream shaped like real traffic.
 
 const std = @import("std");
-const testingx = @import("testingx");
-const http = @import("http");
 
+const http = @import("http");
 const Method = http.Method;
+const testingx = @import("testingx");
 
 const broad = [_][]const u8{
     "GET",   "POST",    "HEAD",  "PUT",     "DELETE",

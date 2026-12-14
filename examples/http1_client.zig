@@ -7,9 +7,9 @@
 //! reused across the three requests.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const mem = std.mem;
-const print = std.debug.print;
 
 const http = @import("http");
 const client = http.client;

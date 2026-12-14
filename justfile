@@ -217,12 +217,12 @@ h3spec match="" *ARGS:
 load *ARGS:
     h2load -n 100 -c 1 -m 10 http://127.0.0.1:8081/ {{ ARGS }}
 
-[doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint-0-17, the ast-grep house rules, zig fmt, nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
+[doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint, the ast-grep house rules, ziglint fmt, nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
 [group("lint")]
 lint:
-    ziglint-0-17
+    ziglint
     baskingspot-lint src
-    zig fmt --check src tests bench examples tools build.zig build.zig.zon
+    ziglint fmt --check src tests bench examples tools build.zig build.zig.zon
     nix fmt -- --ci
     oxfmt --check .oxfmtrc.jsonc README.md AGENTS.md docs/content docs/config.toml .github
     actionlint
@@ -233,7 +233,7 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
-    zig fmt src tests bench examples tools build.zig build.zig.zon
+    ziglint fmt src tests bench examples tools build.zig build.zig.zon
     nix fmt
     oxfmt .oxfmtrc.jsonc README.md AGENTS.md docs/content docs/config.toml .github
     just --fmt

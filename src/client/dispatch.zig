@@ -14,8 +14,8 @@
 const std = @import("std");
 const Io = std.Io;
 const mem = std.mem;
-const testing = std.testing;
 const Allocator = mem.Allocator;
+const testing = std.testing;
 
 const time = @import("stdx").time;
 
@@ -26,12 +26,13 @@ const Method = @import("../method.zig").Method;
 const uri = @import("../uri.zig");
 const Url = uri.Url;
 const common = @import("common.zig");
-pub const Protocol = common.Protocol;
-pub const Scheme = common.Scheme;
-pub const Request = common.Request;
-pub const Response = common.Response;
 const plain = @import("plain.zig");
 const transport = @import("transport.zig");
+
+pub const Protocol = common.Protocol;
+pub const Request = common.Request;
+pub const Response = common.Response;
+pub const Scheme = common.Scheme;
 
 // ast-grep-ignore: public-struct-field-default -- options bag; h1 is the cleartext default
 pub const Config = struct {

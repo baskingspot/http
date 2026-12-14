@@ -1,8 +1,8 @@
 //! HTTP/1.1 head parsing benchmarks: a typical scrape, a wide head, and a
 //! response head.
 
-const testingx = @import("testingx");
 const http = @import("http");
+const testingx = @import("testingx");
 
 /// `**` on byte strings is gone, and the bench suite is compiled outside the
 /// `http` module, so it carries its own repeat.

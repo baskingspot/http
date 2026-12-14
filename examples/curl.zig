@@ -13,17 +13,17 @@
 //! TLS. `-L` follows redirects; without it a 3xx prints as the response.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const mem = std.mem;
-const print = std.debug.print;
 
 const cli = @import("cli");
-const stdx = @import("stdx");
 const http = @import("http");
-const http_tls = http.tls;
-const out = stdx.stdio.out;
-const err = stdx.stdio.err;
 const client = http.client;
+const http_tls = http.tls;
+const stdx = @import("stdx");
+const err = stdx.stdio.err;
+const out = stdx.stdio.out;
 
 pub fn main(init: std.process.Init) !void {
     defer stdx.stdio.flush();

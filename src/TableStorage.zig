@@ -17,10 +17,10 @@
 //! Putting the hash in the record makes the scan stride over 20 bytes to read 4.
 
 const std = @import("std");
-const mem = std.mem;
-const math = std.math;
-const Allocator = mem.Allocator;
 const assert = std.debug.assert;
+const math = std.math;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const TableStorage = @This();

@@ -9,15 +9,15 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const fd_t = std.posix.fd_t;
 
-const http = @import("../../../root.zig");
 const tls = @import("tls");
+const Handshake = tls.ServerHandshake;
 const tls_nonblocking = @import("tls_nonblocking");
-const wait = http.h2.engine.wait;
+const TlsServer = tls_nonblocking.Server;
+
+const http = @import("../../../root.zig");
 const common = http.h2.engine.transport;
 const Event = common.Event;
-
-const TlsServer = tls_nonblocking.Server;
-const Handshake = tls.ServerHandshake;
+const wait = http.h2.engine.wait;
 
 pub const Transport = struct {
     // ast-grep-ignore: public-struct-field-default -- options bag; call sites override one knob

@@ -16,9 +16,9 @@
 const std = @import("std");
 const testing = std.testing;
 
+const varint = @import("../varint.zig");
 const frame = @import("frame.zig");
 const settings = @import("settings.zig");
-const varint = @import("../varint.zig");
 
 pub const Role = enum { client, server };
 
@@ -164,14 +164,14 @@ fn receiveBytes(control: *Control, frame_type: frame.FrameType, payload: []const
 }
 
 test "the control stream must start with SETTINGS" {
-    var control = Control.init(.server);
+    var control: Control = .init(.server);
     try testing.expectError(error.MissingSettings, receiveVarint(&control, .goaway, 0));
     try testing.expectError(error.MissingSettings, receiveBytes(&control, .data, ""));
 }
 
 test "SETTINGS is first and cannot repeat" {
-    var control = Control.init(.server);
-    var values = settings.Values.zero();
+    var control: Control = .init(.server);
+    var values: settings.Values = .zero();
     values.qpack_max_table_capacity = 220;
     const event = (try receiveSettings(&control, values)).?.settings;
     try testing.expectEqual(@as(u62, 220), event.qpack_max_table_capacity);
@@ -183,13 +183,13 @@ test "SETTINGS is first and cannot repeat" {
 }
 
 test "GOAWAY is monotonic and names the right stream kind" {
-    var server = Control.init(.server);
+    var server: Control = .init(.server);
     _ = try receiveSettings(&server, settings.Values.zero());
     _ = try receiveVarint(&server, .goaway, 12);
     _ = try receiveVarint(&server, .goaway, 8);
     try testing.expectError(error.IdError, receiveVarint(&server, .goaway, 16));
 
-    var client = Control.init(.client);
+    var client: Control = .init(.client);
     _ = try receiveSettings(&client, settings.Values.zero());
     _ = try receiveVarint(&client, .goaway, 4);
     try testing.expectError(error.IdError, receiveVarint(&client, .goaway, 3));
@@ -197,25 +197,25 @@ test "GOAWAY is monotonic and names the right stream kind" {
 }
 
 test "MAX_PUSH_ID is a server receipt and cannot decrease" {
-    var server = Control.init(.server);
+    var server: Control = .init(.server);
     _ = try receiveSettings(&server, settings.Values.zero());
     _ = try receiveVarint(&server, .max_push_id, 5);
     _ = try receiveVarint(&server, .max_push_id, 8);
     try testing.expectError(error.IdError, receiveVarint(&server, .max_push_id, 3));
 
-    var client = Control.init(.client);
+    var client: Control = .init(.client);
     _ = try receiveSettings(&client, settings.Values.zero());
     try testing.expectError(error.UnexpectedFrame, receiveVarint(&client, .max_push_id, 5));
 }
 
 test "CANCEL_PUSH is an IdError without push support" {
-    var control = Control.init(.server);
+    var control: Control = .init(.server);
     _ = try receiveSettings(&control, settings.Values.zero());
     try testing.expectError(error.IdError, receiveVarint(&control, .cancel_push, 0));
 }
 
 test "DATA, HEADERS, and PUSH_PROMISE are not control frames" {
-    var control = Control.init(.server);
+    var control: Control = .init(.server);
     _ = try receiveSettings(&control, settings.Values.zero());
 
     try testing.expectError(error.UnexpectedFrame, receiveBytes(&control, .data, ""));
@@ -229,7 +229,7 @@ test "DATA, HEADERS, and PUSH_PROMISE are not control frames" {
 test "an unknown frame is ignored after SETTINGS, and is an error before it" {
     const unknown: frame.FrameType = @fromBackingInt(@intCast(0x21));
 
-    var control = Control.init(.server);
+    var control: Control = .init(.server);
     try testing.expectError(error.MissingSettings, receiveBytes(&control, unknown, ""));
 
     _ = try receiveSettings(&control, settings.Values.zero());

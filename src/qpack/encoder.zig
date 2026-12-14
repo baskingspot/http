@@ -37,19 +37,21 @@
 //! per field.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const mem = std.mem;
+const testing = std.testing;
 
+const Cursor = @import("../Cursor.zig");
 const Header = @import("../header.zig").Header;
 const Headers = @import("../header.zig").Headers;
 const prefix_int = @import("../prefix_int.zig");
+const TableStorage = @import("../TableStorage.zig");
+const decoder_mod = @import("decoder.zig");
+const dynamic_table = @import("dynamic_table.zig");
+const DynamicTable = dynamic_table.DynamicTable;
+const encoder_stream = @import("encoder_stream.zig");
 const static_table = @import("static_table.zig");
 const string = @import("string.zig");
-const dynamic_table = @import("dynamic_table.zig");
-const encoder_stream = @import("encoder_stream.zig");
-const DynamicTable = dynamic_table.DynamicTable;
-const TableStorage = @import("../TableStorage.zig");
 
 pub const Error = error{
     /// The destination buffer is smaller than the section needs.
@@ -954,17 +956,14 @@ fn encodedInsertCount(required_insert_count: u64, max_entries: u64) u62 {
     return @intCast((required_insert_count % full_range) + 1);
 }
 
-const decoder_mod = @import("decoder.zig");
-const Cursor = @import("../Cursor.zig");
-
 fn roundTrip(headers: Headers) !void {
-    var encoder = Encoder.init();
+    var encoder: Encoder = .init();
     var buf: [1024]u8 = undefined;
     const block = try encoder.encode(&buf, headers);
     try testing.expectEqual(encoder.encodedLen(headers), block.len);
 
     var memory: TableStorage.Buffer(256) = undefined;
-    var decoder = decoder_mod.Decoder.init(try TableStorage.initBuffer(&memory, 256));
+    var decoder: decoder_mod.Decoder = .init(try TableStorage.initBuffer(&memory, 256));
     var out: [32]Header = undefined;
     var bytes: [1024]u8 = undefined;
     const fields = (try decoder.decode(block, &out, &bytes)).fields.headers;
@@ -988,7 +987,7 @@ fn applyPending(encoder: *Encoder, decoder: *decoder_mod.Decoder) !void {
 }
 
 test "RFC 9204 §4.5.2, an exact static pair is an indexed field line" {
-    var encoder = Encoder.init();
+    var encoder: Encoder = .init();
     var buf: [8]u8 = undefined;
     const block = try encoder.encode(&buf, .{ .items = &.{
         .{ .name = ":method", .value = "GET" },
@@ -999,7 +998,7 @@ test "RFC 9204 §4.5.2, an exact static pair is an indexed field line" {
 }
 
 test "a static name and a literal value use a name reference" {
-    var encoder = Encoder.init();
+    var encoder: Encoder = .init();
     var buf: [64]u8 = undefined;
     const block = try encoder.encode(&buf, .{ .items = &.{
         .{ .name = ":path", .value = "/index.html" },
@@ -1010,7 +1009,7 @@ test "a static name and a literal value use a name reference" {
 }
 
 test "a name outside the static table is a literal name" {
-    var encoder = Encoder.init();
+    var encoder: Encoder = .init();
     var buf: [64]u8 = undefined;
     const block = try encoder.encode(&buf, .{ .items = &.{
         .{ .name = "x-custom", .value = "value" },
@@ -1021,7 +1020,7 @@ test "a name outside the static table is a literal name" {
 }
 
 test "the N bit forces a literal and reaches the decoder" {
-    var encoder = Encoder.init();
+    var encoder: Encoder = .init();
     var buf: [64]u8 = undefined;
 
     // An exact static pair cannot use the indexed form when N is set.
@@ -1031,7 +1030,7 @@ test "the N bit forces a literal and reaches the decoder" {
     try testing.expectEqual(@as(u8, 0x7f), block[2]); // 01 N=1 T=1, index 17 continues
 
     var memory: TableStorage.Buffer(256) = undefined;
-    var decoder = decoder_mod.Decoder.init(try TableStorage.initBuffer(&memory, 256));
+    var decoder: decoder_mod.Decoder = .init(try TableStorage.initBuffer(&memory, 256));
     var out: [4]Header = undefined;
     var bytes: [64]u8 = undefined;
     var flags: [4]bool = undefined;
@@ -1044,7 +1043,7 @@ test "the N bit forces a literal and reaches the decoder" {
 }
 
 test "an empty field section is the two-byte prefix" {
-    var encoder = Encoder.init();
+    var encoder: Encoder = .init();
     var buf: [2]u8 = undefined;
     const block = try encoder.encode(&buf, .{ .items = &.{} });
     try testing.expectEqualSlices(u8, &.{ 0x00, 0x00 }, block);
@@ -1066,7 +1065,7 @@ test "a mixed request round-trips" {
 }
 
 test "a long static index uses the four-bit prefix continuation" {
-    var encoder = Encoder.init();
+    var encoder: Encoder = .init();
     var buf: [64]u8 = undefined;
     const block = try encoder.encode(&buf, .{ .items = &.{
         .{ .name = "authorization", .value = "Bearer secret" },
@@ -1077,7 +1076,7 @@ test "a long static index uses the four-bit prefix continuation" {
 }
 
 test "a short buffer is NoSpace and writes nothing" {
-    var encoder = Encoder.init();
+    var encoder: Encoder = .init();
     var buf: [4]u8 = undefined;
     buf = .{ 0xaa, 0xaa, 0xaa, 0xaa };
     try testing.expectError(error.NoSpace, encoder.encode(&buf, .{ .items = &.{
@@ -1099,7 +1098,7 @@ test "the static-only path is byte-identical to the recorded block" {
         .{ .name = "x-custom", .value = "value" },
     } };
 
-    var encoder = Encoder.init();
+    var encoder: Encoder = .init();
     var buf: [128]u8 = undefined;
     const block = try encoder.encode(&buf, headers);
     try testing.expectEqualSlices(u8, &recorded, block);
@@ -1110,7 +1109,7 @@ fn dynamicEncoder(
     memory: *TableStorage.Buffer(220),
     pending: *[256]u8,
 ) !Encoder {
-    var encoder = Encoder.initDynamic(
+    var encoder: Encoder = .initDynamic(
         try TableStorage.initBuffer(memory, 220),
         pending,
     );
@@ -1128,7 +1127,7 @@ test "a section referencing an unacknowledged entry arrives blocked and decodes"
     var encoder = try dynamicEncoder(&memory, &pending);
 
     var decoder_memory: TableStorage.Buffer(220) = undefined;
-    var decoder = decoder_mod.Decoder.init(
+    var decoder: decoder_mod.Decoder = .init(
         try TableStorage.initBuffer(&decoder_memory, 220),
     );
 
@@ -1193,7 +1192,7 @@ test "a peer that allows no blocked streams gets no unacknowledged reference" {
     // acknowledged (§2.1.2).
     var memory: TableStorage.Buffer(220) = undefined;
     var pending: [256]u8 = undefined;
-    var encoder = Encoder.initDynamic(
+    var encoder: Encoder = .initDynamic(
         try TableStorage.initBuffer(&memory, 220),
         &pending,
     );
@@ -1219,7 +1218,7 @@ test "an acknowledged entry is referenced and decodes back" {
     var encoder = try dynamicEncoder(&memory, &pending);
 
     var decoder_memory: TableStorage.Buffer(220) = undefined;
-    var decoder = decoder_mod.Decoder.init(
+    var decoder: decoder_mod.Decoder = .init(
         try TableStorage.initBuffer(&decoder_memory, 220),
     );
 
@@ -1258,7 +1257,7 @@ test "the Required Insert Count wraps and the decoder reconstructs it" {
     var encoder = try dynamicEncoder(&memory, &pending);
 
     var decoder_memory: TableStorage.Buffer(220) = undefined;
-    var decoder = decoder_mod.Decoder.init(
+    var decoder: decoder_mod.Decoder = .init(
         try TableStorage.initBuffer(&decoder_memory, 220),
     );
 
@@ -1325,7 +1324,7 @@ test "eviction stops at the acknowledged count" {
     // 34 bytes per one-byte name and value; 68 holds two entries.
     var memory: TableStorage.Buffer(68) = undefined;
     var pending: [256]u8 = undefined;
-    var encoder = Encoder.initDynamic(
+    var encoder: Encoder = .initDynamic(
         try TableStorage.initBuffer(&memory, 68),
         &pending,
     );
@@ -1375,7 +1374,7 @@ test "eviction stops at the acknowledged count" {
 test "a capacity reduction stops at the acknowledged count" {
     var memory: TableStorage.Buffer(68) = undefined;
     var pending: [256]u8 = undefined;
-    var encoder = Encoder.initDynamic(
+    var encoder: Encoder = .initDynamic(
         try TableStorage.initBuffer(&memory, 68),
         &pending,
     );
@@ -1415,7 +1414,7 @@ fn seed(encoder: *Encoder, stream_id: u62, name: []const u8, value: []const u8) 
 test "an insert does not evict an entry the same section references" {
     var memory: TableStorage.Buffer(68) = undefined;
     var pending: [256]u8 = undefined;
-    var encoder = Encoder.initDynamic(
+    var encoder: Encoder = .initDynamic(
         try TableStorage.initBuffer(&memory, 68),
         &pending,
     );
@@ -1448,7 +1447,7 @@ test "a section acknowledgment releases its entries for eviction" {
     // 34 bytes per one-byte name and value; 68 holds two entries.
     var memory: TableStorage.Buffer(68) = undefined;
     var pending: [256]u8 = undefined;
-    var encoder = Encoder.initDynamic(
+    var encoder: Encoder = .initDynamic(
         try TableStorage.initBuffer(&memory, 68),
         &pending,
     );
@@ -1493,7 +1492,7 @@ test "a section acknowledgment releases its entries for eviction" {
 test "a cancelled section releases its entries for eviction" {
     var memory: TableStorage.Buffer(68) = undefined;
     var pending: [256]u8 = undefined;
-    var encoder = Encoder.initDynamic(
+    var encoder: Encoder = .initDynamic(
         try TableStorage.initBuffer(&memory, 68),
         &pending,
     );
@@ -1550,7 +1549,7 @@ test "an acknowledgment for a stream with no outstanding section is an error" {
 test "the blocked stream budget falls back to a non-blocking section" {
     var memory: TableStorage.Buffer(220) = undefined;
     var pending: [256]u8 = undefined;
-    var encoder = Encoder.initDynamic(
+    var encoder: Encoder = .initDynamic(
         try TableStorage.initBuffer(&memory, 220),
         &pending,
     );
@@ -1595,7 +1594,7 @@ test "a section references entries before and after its Base" {
     var encoder = try dynamicEncoder(&memory, &pending);
 
     var decoder_memory: TableStorage.Buffer(220) = undefined;
-    var decoder = decoder_mod.Decoder.init(
+    var decoder: decoder_mod.Decoder = .init(
         try TableStorage.initBuffer(&decoder_memory, 220),
     );
 
@@ -1639,7 +1638,7 @@ test "a section mixes a reference, an insert, and a field it repeats" {
     var encoder = try dynamicEncoder(&memory, &pending);
 
     var decoder_memory: TableStorage.Buffer(220) = undefined;
-    var decoder = decoder_mod.Decoder.init(
+    var decoder: decoder_mod.Decoder = .init(
         try TableStorage.initBuffer(&decoder_memory, 220),
     );
 
@@ -1693,12 +1692,12 @@ test "fuzz field values through the encoder and decoder" {
                 .{ .name = "x-fuzz", .value = value },
             } };
 
-            var encoder = Encoder.init();
+            var encoder: Encoder = .init();
             var block_buf: [1024]u8 = undefined;
             const block = try encoder.encode(&block_buf, headers);
 
             var memory: TableStorage.Buffer(256) = undefined;
-            var decoder = decoder_mod.Decoder.init(try TableStorage.initBuffer(&memory, 256));
+            var decoder: decoder_mod.Decoder = .init(try TableStorage.initBuffer(&memory, 256));
             var out: [4]Header = undefined;
             var bytes: [1024]u8 = undefined;
             const fields = (try decoder.decode(block, &out, &bytes)).fields.headers;

@@ -1,7 +1,7 @@
 //! `Accept-Encoding` negotiation benchmarks.
 
-const testingx = @import("testingx");
 const http = @import("http");
+const testingx = @import("testingx");
 
 const typical = "gzip, deflate, br";
 const wide = "gzip;q=0.8, deflate;q=0.5, br;q=0.9, zstd;q=0.7, identity;q=0.1, *;q=0.2";

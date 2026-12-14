@@ -20,9 +20,9 @@
 //! longer than needed are accepted, as the RFC does not require minimal form.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const math = std.math;
+const testing = std.testing;
 
 const Cursor = @import("Cursor.zig");
 

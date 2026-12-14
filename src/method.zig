@@ -127,7 +127,7 @@ test "token and parse round-trip every named tag" {
     const info = @typeInfo(Method).@"union";
     inline for (info.field_names, info.field_types) |name, FieldType| {
         if (comptime FieldType != void) continue;
-        const method = Method.parse(name);
+        const method: Method = .parse(name);
         try testing.expectEqualStrings(name, method.token());
         try testing.expectEqualStrings(name, @tagName(method));
     }
@@ -143,7 +143,7 @@ test "parse is case-sensitive (RFC 9110 §9.1)" {
 test "parse leaves unlisted methods as tokens" {
     const tokens = [_][]const u8{ "QUERY", "M-SEARCH", "PROPFIND", "" };
     for (tokens) |token| {
-        const method = Method.parse(token);
+        const method: Method = .parse(token);
         try testing.expect(std.meta.activeTag(method) == .other);
         try testing.expectEqualStrings(token, method.token());
     }

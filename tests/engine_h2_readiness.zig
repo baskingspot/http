@@ -5,13 +5,14 @@
 //! and the exchange engine without speaking raw frames by hand.
 
 const std = @import("std");
-const builtin = @import("builtin");
-const testing = std.testing;
 const Io = std.Io;
+const testing = std.testing;
+const builtin = @import("builtin");
+
+const engine_options = @import("engine_options");
+const http = @import("http");
 const time = @import("stdx").time;
 
-const http = @import("http");
-const engine_options = @import("engine_options");
 const Engine = switch (builtin.os.tag) {
     .linux => if (engine_options.epoll) http.h2.engine.epoll else http.h2.engine.poll,
     .macos => http.h2.engine.kqueue,

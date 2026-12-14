@@ -1,15 +1,17 @@
 //! HTTP/2 client adapters.
 
-pub const Client = @import("client.zig").Client;
-pub const Driver = @import("driver.zig").Driver;
 const connection = @import("connection.zig");
+
+pub const Client = @import("client.zig").Client;
+pub const Close = connection.Close;
 pub const Connection = connection.Connection;
-pub const Stream = connection.Stream;
 pub const DataLease = connection.DataLease;
 pub const Event = connection.Event;
-pub const Close = connection.Close;
-pub const Request = connection.Request;
 pub const Options = connection.Options;
+pub const Request = connection.Request;
+pub const Stream = connection.Stream;
+pub const Driver = @import("driver.zig").Driver;
+pub const mux = @import("mux.zig");
 
 test {
     _ = Client;
@@ -23,4 +25,3 @@ test {
     _ = Request;
     _ = Options;
 }
-pub const mux = @import("mux.zig");

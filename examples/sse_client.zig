@@ -21,12 +21,13 @@
 //! its plaintext reader and writer.
 
 const std = @import("std");
+const print = std.debug.print;
 const Io = std.Io;
 const mem = std.mem;
-const print = std.debug.print;
 
 const http = @import("http");
 const client = http.client;
+
 const fixture = @import("tls_ca_fixture.zig");
 
 const Mode = enum { plain, tls };

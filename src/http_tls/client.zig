@@ -9,20 +9,21 @@
 
 const std = @import("std");
 const Io = std.Io;
-const Allocator = std.mem.Allocator;
 const mem = std.mem;
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
+
+const time = @import("stdx").time;
 const tls = @import("tls");
 const tls_nonblocking = @import("tls_nonblocking");
+const SocketClient = tls_nonblocking.SocketClient;
 const tls_std = @import("tls_std");
-const anchors = @import("anchors.zig");
-const time = @import("stdx").time;
+
 const client = @import("../client/root.zig");
 const plain = client.plain;
 const transport = client.transport;
 const Driver = @import("../h2/client/root.zig").Driver;
-
-const SocketClient = tls_nonblocking.SocketClient;
+const anchors = @import("anchors.zig");
 
 pub const Error = error{
     /// The handshake finished without a protocol this connection requires.

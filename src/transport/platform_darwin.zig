@@ -1,10 +1,10 @@
 //! Darwin transport edge for the kqueue readiness engine.
 
 const std = @import("std");
-const Io = std.Io;
 const c = std.c;
-const posix = std.posix;
+const Io = std.Io;
 const mem = std.mem;
+const posix = std.posix;
 
 pub const fd_t = c.fd_t;
 

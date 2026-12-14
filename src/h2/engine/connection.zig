@@ -15,24 +15,26 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const ArenaAllocator = std.heap.ArenaAllocator;
 const testing = std.testing;
 
+const slot_pool = @import("stdx").slot;
 const time = @import("stdx").time;
 
 const shared = @import("../../engine/common.zig");
 const Header = @import("../../header.zig").Header;
 const Headers = @import("../../header.zig").Headers;
-const frame = @import("../frame.zig");
 const Method = @import("../../method.zig").Method;
+const frame = @import("../frame.zig");
 const head = @import("../head.zig");
 const session_mod = @import("../session.zig");
-const Session = session_mod.Session;
-const SessionOptions = session_mod.Options;
 const Event = session_mod.Event;
+const SessionOptions = session_mod.Options;
+const Session = session_mod.Session;
 const common = @import("common.zig");
+
 pub const Exchange = common.Exchange;
 pub const Handler = common.Handler;
 pub const Request = common.Request;
@@ -113,8 +115,6 @@ const Slot = struct {
     body_deadline: time.OptionalTimestamp = .none,
     exchange: Exchange = undefined,
 };
-
-const slot_pool = @import("stdx").slot;
 const SlotPool = slot_pool.Pool(Slot, "prev_used", "next_used");
 
 /// The engine behind `Exchange.beginResponse`, `write`, `endResponse`, and

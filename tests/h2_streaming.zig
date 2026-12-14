@@ -7,16 +7,16 @@
 //! still open.
 
 const std = @import("std");
-const testing = std.testing;
 const Io = std.Io;
+const testing = std.testing;
 
 const http = @import("http");
-const time = @import("stdx").time;
-const engine = http.h2.engine.direct;
-const Handler = http.h2.engine.Handler;
-const Exchange = http.h2.engine.Exchange;
 const client_mod = http.h2.client;
 const Client = client_mod.Client;
+const engine = http.h2.engine.direct;
+const Exchange = http.h2.engine.Exchange;
+const Handler = http.h2.engine.Handler;
+const time = @import("stdx").time;
 
 /// Read the next piece of a response body, or null at a clean end.
 fn readBody(body: http.client.Body, buffer: []u8) !?[]const u8 {

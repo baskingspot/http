@@ -3,6 +3,8 @@
 //! The frame codec is the first layer: frame headers, typed payloads, and an
 //! outbound writer over a caller buffer. `Session` composes it with settings,
 //! stream state, flow control, HPACK, and CONTINUATION assembly.
+
+pub const Response = @import("../response.zig").Response;
 pub const client = @import("client/root.zig");
 pub const engine = @import("engine/root.zig");
 pub const flow = @import("flow.zig");
@@ -11,7 +13,6 @@ pub const head = @import("head.zig");
 pub const header_block = @import("header_block.zig");
 pub const session = @import("session.zig");
 pub const Session = session.Session;
-pub const Response = @import("../response.zig").Response;
 pub const settings = @import("settings.zig");
 pub const stream = @import("stream.zig");
 

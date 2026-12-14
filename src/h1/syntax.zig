@@ -5,6 +5,7 @@
 //! share both forms so a character rule is written once.
 
 const std = @import("std");
+
 const simd = @import("../simd.zig");
 
 /// `tchar` from RFC 9110 §5.6.2.

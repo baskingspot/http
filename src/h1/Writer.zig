@@ -11,8 +11,8 @@
 //! static or validated elsewhere.
 
 const std = @import("std");
-const testing = std.testing;
 const Io = std.Io;
+const testing = std.testing;
 
 const Header = @import("../header.zig").Header;
 const Method = @import("../method.zig").Method;

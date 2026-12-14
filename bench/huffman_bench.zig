@@ -1,7 +1,7 @@
 //! HPACK Huffman encode and decode benchmarks.
 
-const testingx = @import("testingx");
 const http = @import("http");
+const testingx = @import("testingx");
 
 const text = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36";
 const cookie = "session=abc123; theme=dark; lang=en-US; path=/; HttpOnly; Secure; SameSite=Lax";

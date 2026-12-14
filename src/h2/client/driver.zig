@@ -5,8 +5,8 @@
 //! polls events, controls leases, and decides what a deadline means.
 
 const std = @import("std");
-const Io = std.Io;
 const assert = std.debug.assert;
+const Io = std.Io;
 const testing = std.testing;
 
 const time = @import("stdx").time;

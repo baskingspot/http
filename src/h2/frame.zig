@@ -14,9 +14,9 @@
 //! `preface`; nothing here touches TLS.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const mem = std.mem;
+const testing = std.testing;
 
 /// The client connection preface (RFC 9113 §3.4).
 pub const preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -548,7 +548,7 @@ test "unknown frame types keep their payload" {
 
 test "Writer: build frames and parse them back" {
     var buf: [128]u8 = undefined;
-    var writer = Writer.init(&buf);
+    var writer: Writer = .init(&buf);
 
     try writer.begin(.data, flags.end_stream, 1);
     try writer.bytes("hello");
@@ -588,7 +588,7 @@ test "Writer: build frames and parse them back" {
 
 test "Writer: a short buffer is NoSpace, not a partial frame" {
     var buf: [12]u8 = undefined;
-    var writer = Writer.init(&buf);
+    var writer: Writer = .init(&buf);
 
     try writer.begin(.data, 0, 1);
     try testing.expectError(error.NoSpace, writer.bytes("abcd"));

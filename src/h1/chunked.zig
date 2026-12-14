@@ -12,9 +12,9 @@
 //! (RFC 9110 §6.5.1).
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const math = std.math;
+const testing = std.testing;
 
 const Cursor = @import("../Cursor.zig");
 const Header = @import("../header.zig").Header;

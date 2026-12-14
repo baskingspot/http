@@ -3,8 +3,8 @@
 //! The readiness loop is shared with epoll; this module supplies the poll(2)
 //! registration and wait backend.
 
-const readiness = @import("readiness.zig");
 const Wait = @import("../../transport/wait_poll.zig").Wait;
+const readiness = @import("readiness.zig");
 const transport = @import("transport/plain.zig");
 
 pub const Config = readiness.Config(transport.Transport);

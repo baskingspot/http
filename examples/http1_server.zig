@@ -9,8 +9,8 @@
 //! formats a response body with the exchange arena.
 
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
+const Io = std.Io;
 
 const http = @import("http");
 const engine = http.h1.engine.direct;

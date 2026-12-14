@@ -16,13 +16,13 @@
 //! in wire order. Every slice is borrowed.
 
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
+const field_section = @import("../field_section.zig");
 const Header = @import("../header.zig").Header;
 const Headers = @import("../header.zig").Headers;
 const Method = @import("../method.zig").Method;
-const field_section = @import("../field_section.zig");
 
 pub const Error = field_section.Error || error{
     /// An http or https request has neither `:authority` nor `Host`.
@@ -98,7 +98,7 @@ pub fn request(fields: Headers) Error!RequestHead {
     }
 
     const method_token = method orelse return error.MissingPseudo;
-    const request_method = Method.parse(method_token);
+    const request_method: Method = .parse(method_token);
 
     if (request_method == .CONNECT) {
         if (protocol != null) {
@@ -491,7 +491,7 @@ test "fuzz request heads against a bounded model" {
             var items: [fuzz_max_fields]Header = undefined;
             const list = splitFields(input, &name_bytes, &value_bytes, &items);
             const fields = list.items;
-            const want = Model.of(fields);
+            const want: Model = .of(fields);
 
             // The split consumed at most the input it was given, and every
             // field the parse sees is one of those consumed bytes.

@@ -10,8 +10,8 @@
 //! trusts it insecurely because both endpoints are in this test process.
 
 const std = @import("std");
-const testing = std.testing;
 const Io = std.Io;
+const testing = std.testing;
 
 const http = @import("http");
 const quic_io = @import("quic-io");

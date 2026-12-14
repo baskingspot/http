@@ -15,25 +15,26 @@
 //! and `release`.
 
 const std = @import("std");
-const testing = std.testing;
-const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
 
 const Cursor = @import("../Cursor.zig");
 const Header = @import("../header.zig").Header;
-const Method = @import("../method.zig").Method;
 const Headers = @import("../header.zig").Headers;
-const varint = @import("../varint.zig");
+const Method = @import("../method.zig").Method;
+const decoder_stream = @import("../qpack/decoder_stream.zig");
+const encoder_stream = @import("../qpack/encoder_stream.zig");
 const qpack = @import("../qpack/root.zig");
+const varint = @import("../varint.zig");
+const control = @import("control.zig");
+const error_code = @import("error_code.zig");
 const frame = @import("frame.zig");
 const head = @import("head.zig");
 const settings = @import("settings.zig");
-const control = @import("control.zig");
-const error_code = @import("error_code.zig");
-const encoder_stream = @import("../qpack/encoder_stream.zig");
-const decoder_stream = @import("../qpack/decoder_stream.zig");
 
 pub const Role = control.Role;
+
 pub const Origin = enum { local, remote };
 
 // ast-grep-ignore: public-struct-field-default -- an options bag with protocol defaults.

@@ -7,30 +7,29 @@
 //! wire order; every slice is borrowed.
 
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
+const field_section = @import("../field_section.zig");
+const isHttpScheme = field_section.isHttpScheme;
+const Pseudo = field_section.Pseudo;
+const validateFieldName = field_section.validateFieldName;
+const validateRegularField = field_section.validateRegularField;
+const validateValue = field_section.validateValue;
+const validPath = field_section.validPath;
+const validScheme = field_section.validScheme;
+const validToken = field_section.validToken;
 const Header = @import("../header.zig").Header;
 const Headers = @import("../header.zig").Headers;
 const Method = @import("../method.zig").Method;
 const Status = @import("../status.zig").Status;
-const field_section = @import("../field_section.zig");
 
 pub const Error = field_section.Error;
 pub const RequestHead = field_section.RequestHead;
-pub const ResponseHead = field_section.ResponseHead;
 pub const response = field_section.response;
+pub const ResponseHead = field_section.ResponseHead;
 pub const trailers = field_section.trailers;
 pub const validateResponse = field_section.validateResponse;
-
-const Pseudo = field_section.Pseudo;
-const validateFieldName = field_section.validateFieldName;
-const validateValue = field_section.validateValue;
-const validateRegularField = field_section.validateRegularField;
-const validPath = field_section.validPath;
-const validToken = field_section.validToken;
-const validScheme = field_section.validScheme;
-const isHttpScheme = field_section.isHttpScheme;
 
 pub fn request(fields: Headers) Error!RequestHead {
     var method: ?[]const u8 = null;
@@ -84,7 +83,7 @@ pub fn request(fields: Headers) Error!RequestHead {
     }
 
     const method_token = method orelse return error.MissingPseudo;
-    const request_method = Method.parse(method_token);
+    const request_method: Method = .parse(method_token);
 
     if (request_method == .CONNECT) {
         if (protocol) |_| {

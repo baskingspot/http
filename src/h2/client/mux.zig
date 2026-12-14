@@ -20,28 +20,30 @@
 //! mux serves h2c.
 
 const std = @import("std");
-const Io = std.Io;
-const Allocator = std.mem.Allocator;
-const mem = std.mem;
 const ascii = std.ascii;
+const Io = std.Io;
+const mem = std.mem;
+const Allocator = std.mem.Allocator;
+
+const time = @import("stdx").time;
 
 const shared = @import("../../client/root.zig");
-const time = @import("stdx").time;
 const transport = @import("../../client/transport.zig");
 const Header = @import("../../header.zig").Header;
 const Headers = @import("../../header.zig").Headers;
 const Status = @import("../../status.zig").Status;
+const engine = @import("../engine/direct.zig");
 const frame = @import("../frame.zig");
 const session_mod = @import("../session.zig");
-const Session = session_mod.Session;
 const Event = session_mod.Event;
+const Session = session_mod.Session;
 
+pub const Body = shared.Body;
+pub const BodyWriter = shared.BodyWriter;
 pub const Protocol = shared.Protocol;
 pub const Request = shared.Request;
 pub const Response = shared.Response;
 pub const ResponseHead = shared.ResponseHead;
-pub const Body = shared.Body;
-pub const BodyWriter = shared.BodyWriter;
 
 // ast-grep-ignore: public-struct-field-default -- options bag; defaults are the policy
 pub const Options = struct {
@@ -845,7 +847,6 @@ fn bodyWriterClose(ptr: *anyopaque) void {
 // Tests
 
 const testing = std.testing;
-const engine = @import("../engine/direct.zig");
 
 const TestApp = struct {
     fn handler(self: *TestApp) engine.Handler {

@@ -2,12 +2,12 @@
 
 const std = @import("std");
 const c = std.c;
-const posix = std.posix;
 const Allocator = std.mem.Allocator;
+const posix = std.posix;
 const builtin = @import("builtin");
 
-const types = @import("wait.zig");
 const platform = @import("platform_darwin.zig");
+const types = @import("wait.zig");
 
 comptime {
     if (builtin.os.tag != .macos) @compileError("h1.engine.kqueue is macOS-only for now");

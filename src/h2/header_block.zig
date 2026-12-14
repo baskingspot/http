@@ -8,8 +8,8 @@
 //! caller must check `isAssembling` before dispatching anything else.
 
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
 pub const Error = error{
     /// A new HEADERS or PUSH_PROMISE arrived while a block was open.
@@ -78,7 +78,7 @@ pub const Assembler = struct {
 
 test "a single-frame block is borrowed from the input" {
     var storage: [16]u8 = undefined;
-    var assembler = Assembler.init(&storage);
+    var assembler: Assembler = .init(&storage);
     const fragment = "abc";
 
     const block = (try assembler.start(1, fragment, true)).?;
@@ -89,7 +89,7 @@ test "a single-frame block is borrowed from the input" {
 
 test "a split block is copied and returned on END_HEADERS" {
     var storage: [16]u8 = undefined;
-    var assembler = Assembler.init(&storage);
+    var assembler: Assembler = .init(&storage);
 
     try testing.expect((try assembler.start(3, "ab", false)) == null);
     try testing.expect(assembler.isAssembling());
@@ -104,7 +104,7 @@ test "a split block is copied and returned on END_HEADERS" {
 
 test "a wrong stream, a stray CONTINUATION, and interleaving are errors" {
     var storage: [16]u8 = undefined;
-    var assembler = Assembler.init(&storage);
+    var assembler: Assembler = .init(&storage);
 
     try testing.expectError(
         error.UnexpectedContinuation,
@@ -120,7 +120,7 @@ test "a wrong stream, a stray CONTINUATION, and interleaving are errors" {
 
 test "a block larger than the buffer is TooLarge and leaves no state" {
     var storage: [2]u8 = undefined;
-    var assembler = Assembler.init(&storage);
+    var assembler: Assembler = .init(&storage);
 
     try testing.expectError(error.TooLarge, assembler.start(1, "abc", false));
     try testing.expect(!assembler.isAssembling());
@@ -130,7 +130,7 @@ test "a block larger than the buffer is TooLarge and leaves no state" {
 
 test "an empty block is a block" {
     var storage: [2]u8 = undefined;
-    var assembler = Assembler.init(&storage);
+    var assembler: Assembler = .init(&storage);
     try testing.expectEqualStrings("", (try assembler.start(1, "", true)).?);
 
     _ = try assembler.start(1, "", false);

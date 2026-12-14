@@ -3,8 +3,8 @@
 //! The readiness loop is shared with poll and kqueue; this module supplies the
 //! Linux epoll registration and wait backend.
 
-const readiness = @import("readiness.zig");
 const Wait = @import("../../transport/wait_epoll.zig").Wait;
+const readiness = @import("readiness.zig");
 const transport = @import("transport/plain.zig");
 
 pub const Config = readiness.Config(transport.Transport);

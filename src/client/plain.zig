@@ -16,24 +16,26 @@
 //! deadline starts once the host is a list of addresses.
 
 const std = @import("std");
-const builtin = @import("builtin");
-const Io = std.Io;
-const mem = std.mem;
-const posix = std.posix;
 const assert = std.debug.assert;
-const Allocator = mem.Allocator;
-const testing = std.testing;
-const stdx = @import("stdx");
-const time = stdx.time;
+const Io = std.Io;
 const HostName = Io.net.HostName;
 const IpAddress = Io.net.IpAddress;
+const mem = std.mem;
+const Allocator = mem.Allocator;
+const posix = std.posix;
+const testing = std.testing;
+const builtin = @import("builtin");
+
+const stdx = @import("stdx");
+const time = stdx.time;
 
 const Header = @import("../header.zig").Header;
-const common = @import("common.zig");
-const transport = @import("transport.zig");
-const BufferedWriter = @import("buffered_writer.zig").BufferedWriter;
-const Protocol = transport.Protocol;
 const Url = @import("../uri.zig").Url;
+const BufferedWriter = @import("buffered_writer.zig").BufferedWriter;
+const common = @import("common.zig");
+const dispatch = @import("dispatch.zig");
+const transport = @import("transport.zig");
+const Protocol = transport.Protocol;
 
 /// Addresses one dial tries before giving up.
 pub const max_addresses = 8;
@@ -784,8 +786,6 @@ fn fillSockaddr(storage: *posix.sockaddr.storage, address: IpAddress) posix.sock
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
-
-const dispatch = @import("dispatch.zig");
 
 /// One loopback listener that answers exactly one connection.
 const Fixture = struct {

@@ -21,11 +21,11 @@ const testing = std.testing;
 
 const Cursor = @import("../Cursor.zig");
 const prefix_int = @import("../prefix_int.zig");
-const string = @import("string.zig");
-const dynamic_table = @import("dynamic_table.zig");
-const static_table = @import("static_table.zig");
-const DynamicTable = dynamic_table.DynamicTable;
 const TableStorage = @import("../TableStorage.zig");
+const dynamic_table = @import("dynamic_table.zig");
+const DynamicTable = dynamic_table.DynamicTable;
+const static_table = @import("static_table.zig");
+const string = @import("string.zig");
 
 pub const Error = error{
     /// The input ended inside an instruction.
@@ -350,7 +350,7 @@ test "applying the Appendix B.2 instructions fills the table" {
     };
     var cursor: Cursor = .init(&bytes);
     var memory: TableStorage.Buffer(220) = undefined;
-    var table = DynamicTable.init(try TableStorage.initBuffer(&memory, 220));
+    var table: DynamicTable = .init(try TableStorage.initBuffer(&memory, 220));
     // One buffer for both calls, which is the shape a caller reaches for.
     var buffer: [64]u8 = undefined;
 
@@ -368,7 +368,7 @@ test "applying the Appendix B.2 instructions fills the table" {
 
 test "one buffer serves parse and apply" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var table = DynamicTable.init(try TableStorage.initBuffer(&memory, 220));
+    var table: DynamicTable = .init(try TableStorage.initBuffer(&memory, 220));
     try table.setCapacity(220);
 
     // :authority=www.example.com. The value `parse` writes at the front of the
@@ -389,7 +389,7 @@ test "one buffer serves parse and apply" {
 
 test "a name reference survives the eviction its insert causes" {
     var memory: TableStorage.Buffer(70) = undefined;
-    var table = DynamicTable.init(try TableStorage.initBuffer(&memory, 70));
+    var table: DynamicTable = .init(try TableStorage.initBuffer(&memory, 70));
     try table.setCapacity(70);
     try table.insert("name", ""); // absolute 0, 36 bytes
 
@@ -410,7 +410,7 @@ test "a name reference survives the eviction its insert causes" {
 
 test "a duplicate copies before it reinserts" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var table = DynamicTable.init(try TableStorage.initBuffer(&memory, 220));
+    var table: DynamicTable = .init(try TableStorage.initBuffer(&memory, 220));
     try table.setCapacity(220);
     try table.insert("a", "b");
 
@@ -423,7 +423,7 @@ test "a duplicate copies before it reinserts" {
 
 test "a missing reference and a short scratch are errors" {
     var memory: TableStorage.Buffer(220) = undefined;
-    var table = DynamicTable.init(try TableStorage.initBuffer(&memory, 220));
+    var table: DynamicTable = .init(try TableStorage.initBuffer(&memory, 220));
     try table.setCapacity(220);
     var scratch: [1]u8 = undefined;
 

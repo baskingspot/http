@@ -14,11 +14,11 @@
 //! the first request and move the leftover forward before parsing again.
 
 const std = @import("std");
-const Io = std.Io;
-const IoUring = std.os.linux.IoUring;
 const print = std.debug.print;
-const posix = std.posix;
+const Io = std.Io;
 const mem = std.mem;
+const IoUring = std.os.linux.IoUring;
+const posix = std.posix;
 const builtin = @import("builtin");
 
 const http = @import("http");

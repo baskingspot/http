@@ -8,8 +8,8 @@
 //! blocking the other connection slots.
 
 const std = @import("std");
-const Io = std.Io;
 const print = std.debug.print;
+const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const http = @import("http");

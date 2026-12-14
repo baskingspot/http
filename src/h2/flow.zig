@@ -10,8 +10,8 @@
 //! connection or a stream error; the session does.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
+const testing = std.testing;
 
 /// The largest flow-control window, 2^31-1.
 pub const max_window: i64 = 0x7fff_ffff;
@@ -57,12 +57,12 @@ pub const Window = struct {
 };
 
 test "a window starts at its initial value" {
-    const window = Window.init(65_535);
+    const window: Window = .init(65_535);
     try testing.expectEqual(@as(i64, 65_535), window.available);
 }
 
 test "consume subtracts and refuses to overdraw" {
-    var window = Window.init(10);
+    var window: Window = .init(10);
     try window.consume(0);
     try testing.expectEqual(@as(i64, 10), window.available);
     try window.consume(10);
@@ -71,17 +71,17 @@ test "consume subtracts and refuses to overdraw" {
 }
 
 test "increase refuses zero and overflow" {
-    var window = Window.init(0);
+    var window: Window = .init(0);
     try testing.expectError(error.ZeroIncrement, window.increase(0));
     try window.increase(5);
     try testing.expectEqual(@as(i64, 5), window.available);
 
-    var full = Window.init(@intCast(max_window));
+    var full: Window = .init(@intCast(max_window));
     try testing.expectError(error.FlowControlError, full.increase(1));
 }
 
 test "a shrink may make the window negative, and updates bring it back" {
-    var window = Window.init(65_535);
+    var window: Window = .init(65_535);
     // 2,000 bytes sent against a 65,535 window leaves 63,535.
     try window.consume(2000);
     try testing.expectEqual(@as(i64, 63_535), window.available);
@@ -98,7 +98,7 @@ test "a shrink may make the window negative, and updates bring it back" {
 }
 
 test "a growth applies the delta, and the maximum is enforced" {
-    var window = Window.init(65_535);
+    var window: Window = .init(65_535);
     try window.applyInitialChange(65_535, 100_000);
     try testing.expectEqual(@as(i64, 100_000), window.available);
     try window.applyInitialChange(100_000, 0);
@@ -106,6 +106,6 @@ test "a growth applies the delta, and the maximum is enforced" {
 }
 
 test "growth above 2^31-1 is a flow-control error" {
-    var window = Window.init(@intCast(max_window));
+    var window: Window = .init(@intCast(max_window));
     try testing.expectError(error.FlowControlError, window.applyInitialChange(0, 0x7fff_ffff));
 }

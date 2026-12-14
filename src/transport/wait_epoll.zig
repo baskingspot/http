@@ -1,12 +1,12 @@
 //! epoll(7) registration and wait.
 
 const std = @import("std");
-const linux = std.os.linux;
 const Allocator = std.mem.Allocator;
+const linux = std.os.linux;
 const builtin = @import("builtin");
 
-const types = @import("wait.zig");
 const platform = @import("platform_linux.zig");
+const types = @import("wait.zig");
 
 comptime {
     if (builtin.os.tag != .linux) @compileError("h1.engine.epoll is Linux-only");

@@ -5,17 +5,18 @@
 //! the connection machine.
 
 const std = @import("std");
-const testing = std.testing;
+const panic = std.debug.panic;
 const Io = std.Io;
 const mem = std.mem;
-const panic = std.debug.panic;
+const testing = std.testing;
 
 const http = @import("http");
 const engine = http.h1.engine.direct;
+
+const IdleReader = @import("split_reader.zig").IdleReader;
 const SplitReader = @import("split_reader.zig").SplitReader;
 const StalledReader = @import("split_reader.zig").StalledReader;
 const TrickleReader = @import("split_reader.zig").TrickleReader;
-const IdleReader = @import("split_reader.zig").IdleReader;
 
 const TestConfig = struct {
     request_buffer: [1024]u8 = undefined,
@@ -327,7 +328,7 @@ test "a body larger than the arena retain limit" {
 
     var response: [1024 * 1024 + 1024]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 200 OK\r\n");
     try testing.expectEqual(1024 * 1024, mem.count(u8, got, "x"));
 }
 
@@ -346,7 +347,7 @@ test "HEAD keeps Content-Length and drops the body" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 200 OK\r\n");
     try testing.expect(mem.find(u8, got, "Content-Length: 4") != null);
     try testing.expect(mem.find(u8, got, "/ 0\n") == null);
 }
@@ -396,7 +397,7 @@ test "HTTP/1.0 has no Host and no 100 Continue" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.0 200 OK\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.0 200 OK\r\n");
     try testing.expect(mem.find(u8, got, "100 Continue") == null);
     try testing.expect(mem.find(u8, got, "/ 5\n") != null);
 }
@@ -416,7 +417,7 @@ test "missing Host is 400" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 400 Bad Request\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 400 Bad Request\r\n");
 }
 
 test "body over the limit is 413" {
@@ -436,7 +437,7 @@ test "body over the limit is 413" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 413 Payload Too Large\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 413 Payload Too Large\r\n");
 }
 
 test "chunked request is 501" {
@@ -456,7 +457,7 @@ test "chunked request is 501" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 501 Not Implemented\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 501 Not Implemented\r\n");
 }
 
 test "bad Expect is 417" {
@@ -477,7 +478,7 @@ test "bad Expect is 417" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 417 Expectation Failed\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 417 Expectation Failed\r\n");
 }
 
 test "duplicate Host is 400" {
@@ -497,7 +498,7 @@ test "duplicate Host is 400" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 400 Bad Request\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 400 Bad Request\r\n");
 }
 
 test "Transfer-Encoding with Content-Length is 400" {
@@ -518,7 +519,7 @@ test "Transfer-Encoding with Content-Length is 400" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 400 Bad Request\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 400 Bad Request\r\n");
 }
 
 test "a full request buffer is 431" {
@@ -538,7 +539,7 @@ test "a full request buffer is 431" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 431 Request Header Fields Too Large\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 431 Request Header Fields Too Large\r\n");
 }
 
 test "unsupported version is 505" {
@@ -556,7 +557,7 @@ test "unsupported version is 505" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 505 HTTP Version Not Supported\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 505 HTTP Version Not Supported\r\n");
 }
 
 test "204 and 304 omit Content-Length and the body" {
@@ -605,8 +606,8 @@ test "a zero read in a split request head is not EOF" {
 
     const response = response_writer.buffered();
     try testing.expectEqual(1, source.zero_reads);
-    try testing.expect(mem.startsWith(u8, response, "HTTP/1.1 200 OK\r\n"));
-    try testing.expect(mem.endsWith(u8, response, "/buffered 0\n"));
+    try testing.expectStringStartsWith(response, "HTTP/1.1 200 OK\r\n");
+    try testing.expectStringEndsWith(response, "/buffered 0\n");
 }
 
 test "empty zero reads do not end a split head" {
@@ -636,12 +637,11 @@ test "empty zero reads do not end a split head" {
     try testing.expectEqual(records.len, source.record_index);
     try testing.expectEqual(4, source.zero_reads);
     try testing.expectEqual(1, app.seen);
-    try testing.expect(mem.startsWith(
-        u8,
+    try testing.expectStringStartsWith(
         response_writer.buffered(),
         "HTTP/1.1 200 OK\r\n",
-    ));
-    try testing.expect(mem.endsWith(u8, response_writer.buffered(), "/retry 0\n"));
+    );
+    try testing.expectStringEndsWith(response_writer.buffered(), "/retry 0\n");
 }
 
 test "a reader that returns zero forever stalls" {
@@ -696,12 +696,11 @@ test "bytes between empty reads reset the stall timeout" {
 
     try testing.expect(source.zero_reads * delay_ms > 100);
     try testing.expectEqual(1, app.seen);
-    try testing.expect(mem.startsWith(
-        u8,
+    try testing.expectStringStartsWith(
         response_writer.buffered(),
         "HTTP/1.1 200 OK\r\n",
-    ));
-    try testing.expect(mem.endsWith(u8, response_writer.buffered(), "/trickle 0\n"));
+    );
+    try testing.expectStringEndsWith(response_writer.buffered(), "/trickle 0\n");
 }
 
 test "idle time before an empty read does not start the stall clock" {
@@ -731,7 +730,7 @@ test "idle time before an empty read does not start the stall clock" {
     try testing.expectEqual(2, mem.count(u8, response, "HTTP/1.1 200 OK\r\n"));
     try testing.expectEqual(2, app.seen);
     try testing.expect(mem.find(u8, response, "/first 0\n") != null);
-    try testing.expect(mem.endsWith(u8, response, "/second 0\n"));
+    try testing.expectStringEndsWith(response, "/second 0\n");
 }
 
 test "a body split across writes" {
@@ -795,9 +794,9 @@ test "HTTP/1.0 uses a close-delimited stream" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.0 200 OK\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.0 200 OK\r\n");
     try testing.expect(mem.find(u8, got, "Transfer-Encoding") == null);
-    try testing.expect(mem.endsWith(u8, got, "one\ntwo\n"));
+    try testing.expectStringEndsWith(got, "one\ntwo\n");
 }
 
 test "HEAD, 204, and 304 stream heads do not pull the source" {
@@ -844,7 +843,7 @@ test "known-length stream uses Content-Length" {
     const got = try client.readAll(&response);
     try testing.expect(mem.find(u8, got, "Content-Length: 8") != null);
     try testing.expect(mem.find(u8, got, "Transfer-Encoding") == null);
-    try testing.expect(mem.endsWith(u8, got, "one\ntwo\n"));
+    try testing.expectStringEndsWith(got, "one\ntwo\n");
 }
 
 test "known-length stream underrun closes the connection" {
@@ -863,8 +862,8 @@ test "known-length stream underrun closes the connection" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
-    try testing.expect(mem.endsWith(u8, got, "abc"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 200 OK\r\n");
+    try testing.expectStringEndsWith(got, "abc");
     try testing.expectEqual(1, mem.count(u8, got, "HTTP/1.1"));
 }
 
@@ -884,7 +883,7 @@ test "known-length stream overrun closes the connection" {
 
     var response: [2048]u8 = undefined;
     const got = try client.readAll(&response);
-    try testing.expect(mem.startsWith(u8, got, "HTTP/1.1 200 OK\r\n"));
+    try testing.expectStringStartsWith(got, "HTTP/1.1 200 OK\r\n");
     try testing.expect(mem.find(u8, got, "abcdef") == null);
     try testing.expectEqual(1, mem.count(u8, got, "HTTP/1.1"));
 }

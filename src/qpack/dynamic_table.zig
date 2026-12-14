@@ -21,9 +21,9 @@
 //! until the next `insert` or `setCapacity`. The decoder copies fields out.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const mem = std.mem;
+const testing = std.testing;
 
 const Header = @import("../header.zig").Header;
 const TableStorage = @import("../TableStorage.zig");

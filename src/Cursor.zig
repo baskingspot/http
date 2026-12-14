@@ -12,9 +12,9 @@
 //! the size of a `usize` on a 64-bit target.
 
 const std = @import("std");
-const testing = std.testing;
 const assert = std.debug.assert;
 const math = std.math;
+const testing = std.testing;
 
 const Cursor = @This();
 

@@ -14,8 +14,8 @@
 //! integer is a different encoding, and `prefix_int` owns that one.
 
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
 const Cursor = @import("Cursor.zig");
 

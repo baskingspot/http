@@ -17,10 +17,11 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+
 const time = @import("stdx").time;
 
-const common = @import("common.zig");
 const Url = @import("../uri.zig").Url;
+const common = @import("common.zig");
 
 pub const Protocol = common.Protocol;
 

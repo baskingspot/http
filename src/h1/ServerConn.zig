@@ -38,21 +38,26 @@
 //! request bodies are not implemented yet and are 501.
 
 const std = @import("std");
-const Io = std.Io;
-const testing = std.testing;
-const assert = std.debug.assert;
 const ascii = std.ascii;
+const assert = std.debug.assert;
+const Io = std.Io;
 const mem = std.mem;
+const testing = std.testing;
 
-const Header = @import("../header.zig").Header;
 const content_length = @import("../content_length.zig");
+const PolicyResponse = @import("../engine/common.zig").PolicyResponse;
+const Header = @import("../header.zig").Header;
 const Headers = @import("../header.zig").Headers;
 const Method = @import("../method.zig").Method;
 const Status = @import("../status.zig").Status;
 const token_list = @import("../token_list.zig");
 const h1 = @import("root.zig");
+
 pub const RejectReason = @import("../engine/common.zig").RejectReason;
-const PolicyResponse = @import("../engine/common.zig").PolicyResponse;
+// ast-grep-ignore: public-struct-field-default -- options bag; the caller overrides one knob
+/// Extra fields after the machine's. Do not duplicate Content-Length or
+/// Connection.
+pub const ResponseOptions = @import("../engine/common.zig").ResponseOptions;
 
 const ServerConn = @This();
 
@@ -98,11 +103,6 @@ pub const Config = struct {
     /// the separate head/body slices.
     write_chunk_bytes: usize = 0,
 };
-
-// ast-grep-ignore: public-struct-field-default -- options bag; the caller overrides one knob
-/// Extra fields after the machine's. Do not duplicate Content-Length or
-/// Connection.
-pub const ResponseOptions = @import("../engine/common.zig").ResponseOptions;
 
 pub const Rejection = struct {
     status: Status,
@@ -1290,8 +1290,8 @@ test "a request and a response" {
     try t.conn.respond(.{ .status = .ok, .content_type = "text/plain" }, "hello");
     const done = try t.drain();
     try testing.expectEqual(.keep_alive, std.meta.activeTag(done));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 200 OK\r\n"));
-    try testing.expect(mem.endsWith(u8, t.out(), "\r\n\r\nhello"));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 200 OK\r\n");
+    try testing.expectStringEndsWith(t.out(), "\r\n\r\nhello");
 }
 
 test "a body that arrives in pieces" {
@@ -1344,7 +1344,7 @@ test "Expect: 100-continue queues the interim response" {
     _ = t.conn.bufferBody();
 
     try testing.expectEqual(.read, std.meta.activeTag(try t.drain()));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 100 Continue\r\n\r\n"));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 100 Continue\r\n\r\n");
 
     const request = try expectRequest(try t.feed("hello"));
     try testing.expectEqualStrings("hello", request.body);
@@ -1358,7 +1358,7 @@ test "policy responses are queued without the application" {
         "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n",
     ), .payload_too_large);
     try testing.expectEqual(.close_after_drain, std.meta.activeTag(try t.drain()));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 413 "));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 413 ");
 
     t = undefined;
     t.init(.{});
@@ -1385,7 +1385,7 @@ test "a full request buffer is 431" {
     @memset(&full, 'A');
     try expectReject(try t.feed(&full), .request_header_fields_too_large);
     try testing.expectEqual(.close_after_drain, std.meta.activeTag(try t.drain()));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 431 "));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 431 ");
 }
 
 test "HEAD sends the length but not the body" {
@@ -1499,7 +1499,7 @@ test "a 204 omits Content-Length and the body" {
     try testing.expectEqual(.keep_alive, std.meta.activeTag(try t.drain()));
     try testing.expect(mem.find(u8, t.out(), "Content-Length") == null);
     try testing.expect(mem.find(u8, t.out(), "nope") == null);
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 204 No Content\r\n"));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 204 No Content\r\n");
 }
 
 test "start gives a silent connection a deadline" {
@@ -1709,8 +1709,8 @@ test "a head can be refused without a body sink" {
 
     try t.conn.respond(.{ .status = .service_unavailable }, "later");
     try testing.expectEqual(.close_after_drain, std.meta.activeTag(try t.drain()));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 503 "));
-    try testing.expect(mem.endsWith(u8, t.out(), "\r\n\r\nlater"));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 503 ");
+    try testing.expectStringEndsWith(t.out(), "\r\n\r\nlater");
 }
 
 test "101 hands over the stream and its leftover bytes" {
@@ -1744,7 +1744,7 @@ test "a minimum read window rejects a nearly full head" {
     @memset(&input, 'A');
     try expectReject(try t.feed(&input), .request_header_fields_too_large);
     try testing.expectEqual(.close_after_drain, std.meta.activeTag(try t.drain()));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 431 "));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 431 ");
 }
 
 test "a minimum read window rejects a default-buffered body" {
@@ -1762,7 +1762,7 @@ test "a minimum read window rejects a default-buffered body" {
     const bytes: [64]u8 = @splat('x');
     try expectReject(try t.feed(&bytes), .payload_too_large);
     try testing.expectEqual(.close_after_drain, std.meta.activeTag(try t.drain()));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 413 "));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 413 ");
 }
 
 test "a copied head permits shared field storage" {
@@ -1805,7 +1805,7 @@ test "an application body buffer that is too small is 413" {
     var small: [10]u8 = undefined;
     try expectReject(t.conn.acceptBody(&small), .payload_too_large);
     try testing.expectEqual(.close_after_drain, std.meta.activeTag(try t.drain()));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 413 "));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 413 ");
 }
 
 test "a minimum read window copies the external body tail" {
@@ -1881,9 +1881,9 @@ test "a machine rejection accepts a shaped policy response" {
         .body = "{\"error\":\"bad framing\"}",
     });
     try testing.expectEqual(.close_after_drain, std.meta.activeTag(try t.drain()));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 400 Bad Request\r\n"));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 400 Bad Request\r\n");
     try testing.expect(mem.find(u8, t.out(), "Content-Type: application/json") != null);
-    try testing.expect(mem.endsWith(u8, t.out(), "{\"error\":\"bad framing\"}"));
+    try testing.expectStringEndsWith(t.out(), "{\"error\":\"bad framing\"}");
 }
 
 test "ResponseOptions.close owns the connection close" {
@@ -1948,7 +1948,7 @@ test "an LF-only request is served (RFC 9112 §2.2)" {
 
     try t.conn.respond(.{ .status = .ok }, "");
     try testing.expectEqual(.keep_alive, std.meta.activeTag(try t.drain()));
-    try testing.expect(mem.startsWith(u8, t.out(), "HTTP/1.1 200 OK\r\n"));
+    try testing.expectStringStartsWith(t.out(), "HTTP/1.1 200 OK\r\n");
 }
 
 test "an LF-only blank line keeps the connection idle" {
@@ -2074,7 +2074,7 @@ test "a small response coalesces into one slice" {
     try t.conn.respond(.{ .status = .ok }, "hello");
     const slices = t.conn.sendSlices();
     try testing.expectEqual(0, slices.body.len);
-    try testing.expect(mem.endsWith(u8, slices.head, "\r\n\r\nhello"));
+    try testing.expectStringEndsWith(slices.head, "\r\n\r\nhello");
     try testing.expectEqual(.keep_alive, std.meta.activeTag(try t.drain()));
 }
 

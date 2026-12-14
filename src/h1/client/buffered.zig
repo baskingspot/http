@@ -5,10 +5,10 @@
 //! not allocate, does not own the stream, and does not reuse the connection.
 
 const std = @import("std");
-const Io = std.Io;
-const testing = std.testing;
-const mem = std.mem;
 const ascii = std.ascii;
+const Io = std.Io;
+const mem = std.mem;
+const testing = std.testing;
 
 const Header = @import("../../header.zig").Header;
 const Method = @import("../../method.zig").Method;

@@ -1,11 +1,10 @@
 //! HTTP/2 request-head validation benchmarks: a typical gRPC request and a
 //! wide one with long field values.
 
-const testingx = @import("testingx");
 const http = @import("http");
-
 const h2 = http.h2;
 const Header = http.Header;
+const testingx = @import("testingx");
 
 const typical = [_]Header{
     .{ .name = ":method", .value = "POST" },

@@ -13,19 +13,17 @@
 //! when that is strictly shorter; `encodeModes` takes a `Mode` per field for
 //! the two representations that leave the table alone.
 
-pub const decoder = @import("decoder.zig");
-pub const encoder = @import("encoder.zig");
-pub const dynamic_table = @import("dynamic_table.zig");
-pub const static_table = @import("static_table.zig");
-
-pub const Decoder = decoder.Decoder;
-pub const Encoder = encoder.Encoder;
-pub const Mode = encoder.Mode;
-pub const DynamicTable = dynamic_table.DynamicTable;
 pub const TableStorage = @import("../TableStorage.zig");
-
+pub const decoder = @import("decoder.zig");
+pub const Decoder = decoder.Decoder;
 /// The first dynamic index: 62, one past the static table.
 pub const first_dynamic = decoder.first_dynamic;
+pub const dynamic_table = @import("dynamic_table.zig");
+pub const DynamicTable = dynamic_table.DynamicTable;
+pub const encoder = @import("encoder.zig");
+pub const Encoder = encoder.Encoder;
+pub const Mode = encoder.Mode;
+pub const static_table = @import("static_table.zig");
 
 test {
     _ = decoder;

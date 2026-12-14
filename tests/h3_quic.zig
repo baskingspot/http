@@ -15,9 +15,9 @@
 //! this is a loopback test.
 
 const std = @import("std");
-const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const testing = std.testing;
 
 const http = @import("http");
 const quic_io = @import("quic-io");

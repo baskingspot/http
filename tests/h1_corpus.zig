@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+
 const http = @import("http");
 
 const Kind = enum { request, response, field_section };

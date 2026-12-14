@@ -66,10 +66,10 @@ pub fn build(b: *std.Build) void {
     // runner, and benchmarks keeps them out of every consumer's fetch path.
     if (b.pkg_hash.len != 0) return;
 
-    const cli_dep = b.lazyDependency("cli", .{
+    const cli_dep = b.dependencyLazy("cli", .{
         .target = target,
         .optimize = optimize,
-    }) orelse return;
+    }) catch return;
 
     // The bench suite runs fast, but an imported module keeps its own
     // optimize mode. Build bench-specific copies so the suite does not call
@@ -86,9 +86,10 @@ pub fn build(b: *std.Build) void {
 
     // testingx provides the test runner and the bench engine. It is lazy
     // because only the root build uses it; a consumer never fetches it. On the
-    // first configure pass it is not fetched yet, `lazyDependency` returns
-    // null, and the build runner fetches it and reruns this script.
-    const testingx_dep = b.lazyDependency("testingx", .{ .target = target });
+    // first configure pass it is not fetched yet, `dependencyLazy` reports
+    // that it is needed, and the build runner fetches it and reruns this
+    // script.
+    const testingx_dep = b.dependencyLazy("testingx", .{ .target = target }) catch null;
     const test_runner: ?std.Build.Step.Compile.TestRunner = if (testingx_dep) |dep|
         .{ .path = dep.path("src/runner.zig"), .mode = .simple }
     else

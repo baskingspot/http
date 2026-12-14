@@ -33,12 +33,12 @@
 
 const std = @import("std");
 const Io = std.Io;
-const testing = std.testing;
 const Allocator = std.mem.Allocator;
+const testing = std.testing;
 
 const Header = @import("../header.zig").Header;
-const Method = @import("../method.zig").Method;
 const Headers = @import("../header.zig").Headers;
+const Method = @import("../method.zig").Method;
 const Status = @import("../status.zig").Status;
 
 /// The application protocol selected by the transport.

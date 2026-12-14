@@ -10,8 +10,8 @@
 //! static-only until the dynamic encoder lands; measure before adding a map.
 
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
 const Header = @import("../header.zig").Header;
 

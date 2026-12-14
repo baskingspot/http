@@ -17,23 +17,24 @@
 //! idle timer alive with ACK-only packets.
 
 const std = @import("std");
-const Io = std.Io;
-const testing = std.testing;
-const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+const Io = std.Io;
 const math = std.math;
 const mem = std.mem;
+const Allocator = std.mem.Allocator;
+const testing = std.testing;
 
 const quic_io = @import("quic-io");
-const session_mod = @import("../session.zig");
-const Session = session_mod.Session;
-const head = @import("../head.zig");
-const error_code = @import("../error_code.zig");
+
+const content_length = @import("../../content_length.zig");
 const Header = @import("../../header.zig").Header;
 const Headers = @import("../../header.zig").Headers;
 const Method = @import("../../method.zig").Method;
 const Status = @import("../../status.zig").Status;
-const content_length = @import("../../content_length.zig");
+const error_code = @import("../error_code.zig");
+const head = @import("../head.zig");
+const session_mod = @import("../session.zig");
+const Session = session_mod.Session;
 
 pub fn Client(comptime limits: quic_io.SizingLimits) type {
     return struct {

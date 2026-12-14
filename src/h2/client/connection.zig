@@ -21,8 +21,8 @@ const Header = @import("../../header.zig").Header;
 const Headers = @import("../../header.zig").Headers;
 const frame = @import("../frame.zig");
 const session_mod = @import("../session.zig");
-const Session = session_mod.Session;
 const SessionEvent = session_mod.Event;
+const Session = session_mod.Session;
 
 // ast-grep-ignore: public-struct-field-default -- request shape; headers are optional
 pub const Request = struct {

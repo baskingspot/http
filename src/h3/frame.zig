@@ -17,8 +17,8 @@
 //! typed payload defines.
 
 const std = @import("std");
-const testing = std.testing;
 const mem = std.mem;
+const testing = std.testing;
 
 const Cursor = @import("../Cursor.zig");
 const varint = @import("../varint.zig");
@@ -372,7 +372,7 @@ test "PUSH_PROMISE splits the push id from the field section" {
 }
 
 test "the reader consumes a header even when its payload has not arrived" {
-    var reader = Reader.init();
+    var reader: Reader = .init();
     const bytes = [_]u8{ 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 0x01, 0x01, 0xee };
 
     // The header alone: it is consumed, and there is nothing to return yet.
@@ -404,7 +404,7 @@ test "the reader consumes a header even when its payload has not arrived" {
 }
 
 test "a zero-length frame is one chunk" {
-    var reader = Reader.init();
+    var reader: Reader = .init();
     var cursor = Cursor.init(&.{ 0x00, 0x00 });
     const chunk = try reader.next(&cursor);
     try testing.expectEqual(FrameType.data, chunk.header.frame_type);

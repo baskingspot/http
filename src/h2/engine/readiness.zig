@@ -8,10 +8,10 @@
 //! h2c socket transport or the TLS record transport.
 
 const std = @import("std");
-const testing = std.testing;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const fd_t = std.posix.fd_t;
+const testing = std.testing;
 
 const shared = @import("../../engine/common.zig");
 const wait = @import("../../transport/wait.zig");
@@ -20,13 +20,14 @@ const wait_poll_test = @import("../../transport/wait_poll.zig");
 const session_mod = @import("../session.zig");
 const SessionOptions = session_mod.Options;
 const common = @import("common.zig");
-pub const Exchange = common.Exchange;
-pub const Handler = common.Handler;
 const connection_mod = @import("connection.zig");
 const Connection = connection_mod.Connection;
-const PlainTransport = @import("transport/plain.zig").Transport;
 const transport_events = @import("transport.zig");
 const Event = transport_events.Event;
+const PlainTransport = @import("transport/plain.zig").Transport;
+
+pub const Exchange = common.Exchange;
+pub const Handler = common.Handler;
 
 // ast-grep-ignore: public-struct-field-default -- options bag; defaults are the policy
 pub fn Config(comptime Transport: type) type {
