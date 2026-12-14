@@ -50,8 +50,6 @@
               config.devShells.docs
               config.devShells."zig-0-17"
             ];
-            # ziglint comes from that 0.17 shell's toolchain set (0.10.1), and
-            # its deprecation rule reads the std that `zig env` names.
             packages = project;
           };
         };
