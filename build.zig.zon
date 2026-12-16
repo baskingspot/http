@@ -53,8 +53,8 @@
             .lazy = true,
         },
         .stdx = .{
-            .url = "https://baskingspot.dev/stdx/v0.6.0.tar.gz",
-            .hash = "stdx-0.6.0-CcWegpsXEQBPvqhuSRRDiRjq08s5gXavvTuvoL-Bo3BE",
+            .url = "https://baskingspot.dev/stdx/v0.9.0.tar.gz",
+            .hash = "stdx-0.9.0-CcWegtThFwARvox8LunoU1ss7b8GUI_gb_ci1qrwTxyJ",
         },
     },
     .paths = .{
