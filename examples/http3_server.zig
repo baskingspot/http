@@ -48,6 +48,8 @@ pub fn main(init: std.process.Init) !void {
         .alpn = &.{"h3"},
         .parameters = .{
             .max_idle_timeout = 10_000,
+            .disable_active_migration = false,
+            .grease_quic_bit = false,
             // The client's three unidirectional streams (control, encoder,
             // decoder), and four bidirectional streams so it may keep four
             // requests in flight. `peer_initial` advertises bidi only when

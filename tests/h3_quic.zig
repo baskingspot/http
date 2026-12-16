@@ -335,6 +335,8 @@ test "the driver serves more requests than its stream table" {
         .alpn = &.{"h3"},
         .parameters = .{
             .max_idle_timeout = 10_000,
+            .disable_active_migration = false,
+            .grease_quic_bit = false,
             .initial_max_streams_bidi = 4,
             .initial_max_streams_uni = 4,
         },
@@ -367,6 +369,8 @@ test "the driver serves more requests than its stream table" {
         .trust = .insecure,
         .parameters = .{
             .max_idle_timeout = 10_000,
+            .disable_active_migration = false,
+            .grease_quic_bit = false,
             .initial_max_streams_bidi = 1,
             .initial_max_streams_uni = 4,
         },
@@ -604,6 +608,8 @@ test "a request head that arrives blocked is served, not reset" {
         .alpn = &.{"h3"},
         .parameters = .{
             .max_idle_timeout = 10_000,
+            .disable_active_migration = false,
+            .grease_quic_bit = false,
             .initial_max_streams_bidi = 4,
             .initial_max_streams_uni = 4,
         },
@@ -636,6 +642,8 @@ test "a request head that arrives blocked is served, not reset" {
         .trust = .insecure,
         .parameters = .{
             .max_idle_timeout = 10_000,
+            .disable_active_migration = false,
+            .grease_quic_bit = false,
             .initial_max_streams_bidi = 1,
             .initial_max_streams_uni = 4,
         },

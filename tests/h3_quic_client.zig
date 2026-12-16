@@ -112,6 +112,8 @@ fn listen(io: Io, address: *quic_io.IpAddress) !void {
         .alpn = &.{"h3"},
         .parameters = .{
             .max_idle_timeout = 10_000,
+            .disable_active_migration = false,
+            .grease_quic_bit = false,
             .initial_max_streams_bidi = 4,
             .initial_max_streams_uni = 4,
         },
@@ -130,6 +132,8 @@ fn connect(io: Io, address: quic_io.IpAddress) !Client.Connection {
         .trust = .insecure,
         .parameters = .{
             .max_idle_timeout = 10_000,
+            .disable_active_migration = false,
+            .grease_quic_bit = false,
             .initial_max_streams_bidi = 1,
             .initial_max_streams_uni = 4,
         },
