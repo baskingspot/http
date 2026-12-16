@@ -8,7 +8,7 @@ Pure HTTP field-value parsers: content negotiation, ranges, entity tags, dates, 
 
 ## Environment
 
-Zig 0.17. The flake is the tool contract, from `baskingspot/nix`: `nix develop` is the one shell, it takes Zig 0.17 from the flake and never from the system PATH. `ziglint`, `gopls`, `h2spec`, `nghttp2`, OpenSSL, and `pkg-config` come from the same shell. The justfile is the command interface: `just check` runs the suite in the current shell, `just test` and `just lint` do one thing, and `just ci` is the full gate. Run `just fmt` before you commit.
+Zig 0.17. The flake is the tool contract, from `baskingspot/nix`: direnv loads the dev shell from `.envrc`, which provides Zig 0.17 from the flake. Nothing comes from the system PATH. `ziglint`, `gopls`, `h2spec`, `nghttp2`, OpenSSL, and `pkg-config` come from the same shell. The shell is already in it, so run commands directly. For another directory's dev shell, use `direnv exec <dir> <command>`. The justfile is the command interface: `just check` runs the suite in the current shell, `just test` and `just lint` do one thing, and `just ci` is the full gate. Run `just fmt` before you commit.
 
 ## Design
 

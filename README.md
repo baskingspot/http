@@ -96,7 +96,7 @@ value. `http` builds with Zig 0.17.
 just ci
 ```
 
-`nix develop` provides the toolchain. `just` lists the recipes, and `just ci`
+Direnv loads the dev shell. `just` lists the recipes, and `just ci`
 runs what CI runs: the unit tests, lint, the Go interop server, the example
 builds, and h2spec in strict mode against the readiness and TLS examples.
 
