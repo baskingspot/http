@@ -1,6 +1,7 @@
 //! epoll(7) registration and wait.
 
 const std = @import("std");
+const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const linux = std.os.linux;
 const builtin = @import("builtin");
@@ -30,7 +31,7 @@ pub const Wait = struct {
         const rc = linux.epoll_create1(linux.EPOLL.CLOEXEC);
         if (linux.errno(rc) != .SUCCESS) return error.EpollCreateFailed;
         const epfd: linux.fd_t = @intCast(rc);
-        errdefer _ = linux.close(epfd);
+        errdefer Io.Threaded.closeFd(epfd);
 
         const entries = try allocator.alloc(Entry, max_entries);
         errdefer allocator.free(entries);
@@ -51,7 +52,7 @@ pub const Wait = struct {
     }
 
     pub fn deinit(self: *Wait) void {
-        _ = linux.close(self.epfd);
+        Io.Threaded.closeFd(self.epfd);
         self.allocator.free(self.entries);
         self.allocator.free(self.events);
         self.allocator.free(self.ready);

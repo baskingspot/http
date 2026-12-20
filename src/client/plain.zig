@@ -388,7 +388,9 @@ fn writeFully(self: *Connection, bytes: []const u8) Error!void {
 
 /// Send what the socket takes now. `MSG_DONTWAIT` is deliberate: a blocking
 /// send waits for the entire payload even when the poll said one byte fits,
-/// which would outlast any deadline.
+/// which would outlast any deadline. `Io.net.Stream.Writer` writes through
+/// `Io` without `MSG_DONTWAIT`, so the deadline-bounded send keeps the raw
+/// `sendmsg`.
 fn sendOnce(self: *Connection, bytes: []const u8) Error!usize {
     var iovec = [_]posix.iovec_const{.{ .base = bytes.ptr, .len = bytes.len }};
     var message: posix.msghdr_const = .{
@@ -621,6 +623,16 @@ const Lookup = struct {
     }
 };
 
+/// Dial one resolved address under the caller's deadline.
+///
+/// This deliberately does not use `IpAddress.connect`: the connect wait must
+/// honor the caller's deadline and progress hook, while `IpAddress.connect`
+/// blocks inside `connect` on `Io.Threaded` and has no timeout implementation
+/// (`ConnectOptions.timeout` panics). Here the connect runs nonblocking,
+/// `waitWritable` polls in deadline/progress slices and `SO_ERROR` decides the
+/// outcome, then the descriptor is put back to blocking because the read path
+/// polls before reading on a blocking socket. The errno-to-`Error` mapping
+/// also stays this connector's own.
 fn connectAddress(
     context: transport.Context,
     address: IpAddress,
@@ -630,10 +642,12 @@ fn connectAddress(
         .ip4 => posix.AF.INET,
         .ip6 => posix.AF.INET6,
     };
+    // Raw socket and connect are kept for the deadline/progress behavior
+    // described above; see connectAddress's comment.
     const raw = posix.system.socket(family, posix.SOCK.STREAM, posix.IPPROTO.TCP);
     if (posix.errno(raw) != .SUCCESS) return error.SystemResources;
     const fd: posix.socket_t = @intCast(raw);
-    errdefer _ = posix.system.close(fd);
+    errdefer Io.Threaded.closeFd(fd);
     try setCloexec(fd);
     try setNonBlocking(fd, true);
     errdefer setNonBlocking(fd, false) catch {};
@@ -740,6 +754,8 @@ fn getsockoptError(fd: posix.socket_t) !c_int {
     return stdx.posix.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR);
 }
 
+// std.posix and std.Io have no fcntl wrapper in 0.17, so CLOEXEC and
+// toggling O_NONBLOCK around the connect use the raw syscall.
 fn setCloexec(fd: posix.socket_t) !void {
     const rc = posix.system.fcntl(fd, posix.F.SETFD, @as(usize, posix.FD_CLOEXEC));
     if (posix.errno(rc) != .SUCCESS) return error.SystemResources;
