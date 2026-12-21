@@ -286,7 +286,7 @@ fn parseRequestInner(buf: []const u8, storage: []Header) Error!ParsedRequest {
     const headers = try parseHeaders(&cursor, storage);
     return .{
         .head = .{
-            .method = Method.parse(method_token),
+            .method = .parse(method_token),
             .target = target,
             .version = version,
             .wire_version = wire_version,

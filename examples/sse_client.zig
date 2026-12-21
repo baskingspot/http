@@ -240,7 +240,7 @@ const Run = struct {
         var response = try self.get();
         defer response.body.close();
 
-        const stopper = try std.Thread.spawn(.{}, stop, .{self});
+        const stopper: std.Thread = try .spawn(.{}, stop, .{self});
         const end = self.readEvents(&response);
         stopper.join();
         if ((try end) != .failed) return error.UnexpectedEnd;

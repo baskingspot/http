@@ -280,13 +280,13 @@ pub const Session = struct {
                     null,
                 .qpack_blocked_streams = options.qpack_blocked_streams,
             },
-            .peer_settings = settings.Values.zero(),
+            .peer_settings = .zero(),
             .qpack_storage = storage,
-            .decoder = qpack.Decoder.init(storage),
-            .encoder = qpack.Encoder.init(),
+            .decoder = .init(storage),
+            .encoder = .init(),
             .encoder_storage = null,
             .encoder_pending = null,
-            .control_state = control.Control.init(options.role),
+            .control_state = .init(options.role),
             .peer_control = null,
             .peer_encoder = null,
             .peer_decoder = null,
@@ -333,7 +333,7 @@ pub const Session = struct {
             };
             self.encoder_storage = encoder_storage;
             self.encoder_pending = try allocator.alloc(u8, options.max_in_header_block);
-            self.encoder = qpack.Encoder.initDynamic(encoder_storage, self.encoder_pending.?);
+            self.encoder = .initDynamic(encoder_storage, self.encoder_pending.?);
         }
 
         try self.addLocal(allocator, options.control_stream, .control);
@@ -589,7 +589,7 @@ pub const Session = struct {
             return self.fail(allocator, .stream_creation_error);
         }
 
-        var cursor = Cursor.init(bytes);
+        var cursor: Cursor = .init(bytes);
 
         if (stream_id & 0x2 != 0 and !stream.typed) {
             const value = varint.decode(&cursor) catch return 0;
@@ -694,7 +694,7 @@ pub const Session = struct {
     /// Parse what waited behind a held section. Whatever still cannot be read
     /// stays deferred.
     fn replayDeferred(self: *Session, allocator: Allocator, stream: *Stream) Error!void {
-        var cursor = Cursor.init(stream.deferred[0..stream.deferred_len]);
+        var cursor: Cursor = .init(stream.deferred[0..stream.deferred_len]);
         try self.processFrames(allocator, stream, &cursor, stream.deferred_fin);
         const rest = cursor.rest();
         if (rest.len != 0) {
@@ -1046,7 +1046,7 @@ pub const Session = struct {
             _ = cursor.skip(cursor.remaining());
         }
 
-        var at = Cursor.init(stream.assembly[0..stream.assembly_len]);
+        var at: Cursor = .init(stream.assembly[0..stream.assembly_len]);
         while (!at.atEnd()) {
             const before = at;
             const instruction = encoder_stream.parse(
@@ -1125,7 +1125,7 @@ pub const Session = struct {
             _ = cursor.skip(cursor.remaining());
         }
 
-        var at = Cursor.init(stream.assembly[0..stream.assembly_len]);
+        var at: Cursor = .init(stream.assembly[0..stream.assembly_len]);
         while (!at.atEnd()) {
             const before = at;
             const instruction = decoder_stream.parse(&at) catch |err| switch (err) {
@@ -1569,13 +1569,13 @@ fn validate(options: Options) Error!void {
 }
 
 test "a client and server exchange a request and a response" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -1611,13 +1611,13 @@ test "a client and server exchange a request and a response" {
 }
 
 test "a payload split across two receives keeps its prefix" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -1657,13 +1657,13 @@ test "a payload split across two receives keeps its prefix" {
 }
 
 test "an increment past what the encoder sent closes the connection" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .encoder_stream = 11,
@@ -1686,13 +1686,13 @@ test "an increment past what the encoder sent closes the connection" {
 }
 
 test "a zero insert count increment on the peer decoder stream closes the connection" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .encoder_stream = 11,
@@ -1716,7 +1716,7 @@ test "a zero insert count increment on the peer decoder stream closes the connec
 }
 
 test "an unknown control-stream frame before SETTINGS is still an error" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -1738,13 +1738,13 @@ test "an unknown control-stream frame before SETTINGS is still an error" {
 }
 
 test "a control frame that declares more than the limit is refused at the header" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -1768,13 +1768,13 @@ test "a control frame that declares more than the limit is refused at the header
 }
 
 test "an unknown control-stream frame is ignored, not buffered" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -1809,7 +1809,7 @@ test "an unknown control-stream frame is ignored, not buffered" {
 }
 
 test "a frame header at a read boundary keeps its payload" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
@@ -1861,13 +1861,13 @@ fn initSettings(allocator: Allocator, from: *Session, to: *Session) !void {
 }
 
 test "DATA frames become data events with the FIN on the last one" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -1900,13 +1900,13 @@ test "DATA frames become data events with the FIN on the last one" {
 }
 
 test "a trailer section ends the stream" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -1939,7 +1939,7 @@ test "a trailer section ends the stream" {
 }
 
 test "a blocked field section waits for the encoder stream" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2010,7 +2010,7 @@ const blocked_encoder = [_]u8{
 };
 
 test "a frame split behind a held section is not a truncation" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2052,7 +2052,7 @@ test "a frame split behind a held section is not a truncation" {
 }
 
 test "frames behind a held field section wait for it" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2092,7 +2092,7 @@ test "frames behind a held field section wait for it" {
 }
 
 test "a held request head keeps the end of its stream" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2131,7 +2131,7 @@ fn drainWrites(session: *Session, stream_id: u62, out: []u8) usize {
 }
 
 test "a local reset frees a stream that waits on a held section" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2160,7 +2160,7 @@ test "a local reset frees a stream that waits on a held section" {
 }
 
 test "a reset of a held dynamic section sends one Stream Cancellation" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2192,7 +2192,7 @@ test "a reset of a held dynamic section sends one Stream Cancellation" {
 }
 
 test "a held section that fails validation ends the stream, not the connection" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2229,7 +2229,7 @@ test "a held section that fails validation ends the stream, not the connection" 
 }
 
 test "a payload split behind a held section parses when the rest arrives" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2286,7 +2286,7 @@ test "a frame that ends at the FIN behind a held section is a frame error" {
     };
 
     for (cases) |case| {
-        var server = try Session.init(testing.allocator, .{
+        var server: Session = try .init(testing.allocator, .{
             .role = .server,
             .control_stream = 3,
             .decoder_stream = 7,
@@ -2324,7 +2324,7 @@ test "a frame that ends at the FIN behind a held section is a frame error" {
 }
 
 test "a peer reset becomes an event and frees a held block" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2348,13 +2348,13 @@ test "a peer reset becomes an event and frees a held block" {
 }
 
 test "GOAWAY crosses the control stream" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2371,13 +2371,13 @@ test "GOAWAY crosses the control stream" {
 }
 
 test "a response body and trailers reach the client" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2418,13 +2418,13 @@ test "a response body and trailers reach the client" {
 }
 
 test "submitEnd sends a FIN without an empty DATA frame" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2456,13 +2456,13 @@ test "submitEnd sends a FIN without an empty DATA frame" {
 }
 
 test "a deferred write resumes at its offset and discard is selective" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2531,7 +2531,7 @@ test "a deferred write resumes at its offset and discard is selective" {
 }
 
 test "an unknown unidirectional stream is discarded" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2562,7 +2562,7 @@ test "an unknown unidirectional stream is discarded" {
 }
 
 test "a second control stream is a connection error" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2585,7 +2585,7 @@ test "a second control stream is a connection error" {
 }
 
 test "closing the control stream is a connection error" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2601,13 +2601,13 @@ test "closing the control stream is a connection error" {
 }
 
 test "a server GOAWAY must name a client bidirectional stream" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2647,7 +2647,7 @@ fn pumpAll(allocator: Allocator, from: *Session, to: *Session) !?Event {
 }
 
 test "the encoder stream carries inserts and the decoder stream acknowledges them" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .encoder_stream = 6,
@@ -2655,7 +2655,7 @@ test "the encoder stream carries inserts and the decoder stream acknowledges the
         .qpack_max_table_capacity = 220,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .encoder_stream = 7,
@@ -2714,14 +2714,14 @@ fn pumpUntil(
 }
 
 test "a field section that references an unacknowledged entry arrives blocked" {
-    var client = try Session.init(testing.allocator, .{
+    var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = 2,
         .encoder_stream = 10,
         .decoder_stream = 6,
     });
     defer client.deinit(testing.allocator);
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .decoder_stream = 7,
@@ -2763,7 +2763,7 @@ test "a field section that references an unacknowledged entry arrives blocked" {
 }
 
 test "a section acknowledgment for a stream with no outstanding section fails the connection" {
-    var server = try Session.init(testing.allocator, .{
+    var server: Session = try .init(testing.allocator, .{
         .role = .server,
         .control_stream = 3,
         .encoder_stream = 11,

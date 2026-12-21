@@ -188,7 +188,7 @@ test "a max size beyond u32 is an error" {
 test "Buffer(max_size) is the blob type initBuffer takes" {
     var memory: TableStorage.Buffer(128) = undefined;
     try testing.expectEqual(TableStorage.bytesNeeded(128), memory.len);
-    var storage = try TableStorage.initBuffer(&memory, 128);
+    var storage: TableStorage = try .initBuffer(&memory, 128);
     _ = storage.views();
 }
 

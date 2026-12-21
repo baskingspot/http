@@ -70,7 +70,7 @@ pub const Decoder = struct {
     table: DynamicTable,
 
     pub fn init(storage: TableStorage) Decoder {
-        return .{ .table = DynamicTable.init(storage) };
+        return .{ .table = .init(storage) };
     }
 
     /// Decode one complete field section. `out` holds the fields and
@@ -93,7 +93,7 @@ pub const Decoder = struct {
         out_bytes: []u8,
         flags: ?[]bool,
     ) Error!Result {
-        var cursor = Cursor.init(block);
+        var cursor: Cursor = .init(block);
         const prefix = try self.parsePrefix(&cursor);
 
         if (prefix.required_insert_count > self.table.insert_count) {
@@ -380,7 +380,7 @@ fn decodeOne(
     bytes: []u8,
     used: *usize,
 ) !Header {
-    var cursor = Cursor.init(block);
+    var cursor: Cursor = .init(block);
     used.* = 0;
     return (try decoder.decodeFieldLine(
         &cursor,

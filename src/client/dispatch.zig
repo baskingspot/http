@@ -272,7 +272,7 @@ pub const Client = struct {
             dialing.allocator
         else
             return error.NotDialing;
-        var url = try Url.parse(allocator, url_text);
+        var url: Url = try .parse(allocator, url_text);
         defer url.deinit(allocator);
         return self.send(url, options);
     }
@@ -571,7 +571,7 @@ test "a client that only attached a socket cannot dial" {
     });
     defer client.deinit();
 
-    const url = try Url.parse(testing.allocator, "http://127.0.0.1:1/");
+    const url: Url = try .parse(testing.allocator, "http://127.0.0.1:1/");
     defer url.deinit(testing.allocator);
     try testing.expectError(error.NotDialing, client.send(url, .{ .method = .GET }));
 }
@@ -651,7 +651,7 @@ test "send releases the connection once when the head exchange fails" {
     defer client.deinit();
 
     // https selects the fake TLS connector; http would dial the real plain one.
-    const url = try Url.parse(testing.allocator, "https://example.com/");
+    const url: Url = try .parse(testing.allocator, "https://example.com/");
     defer url.deinit(testing.allocator);
 
     if (client.send(url, .{ .method = .GET })) |_| {

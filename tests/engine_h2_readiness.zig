@@ -153,7 +153,7 @@ test "the readiness engine serves a request over a socket" {
     const r = &reader.interface;
     const w = &writer.interface;
 
-    var session = try http.h2.Session.init(testing.allocator, .{
+    var session: http.h2.Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 4,
     });
@@ -257,7 +257,7 @@ test "a body deadline closes a request that never ends" {
     const r = &reader.interface;
     const w = &writer.interface;
 
-    var session = try http.h2.Session.init(testing.allocator, .{
+    var session: http.h2.Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 4,
     });
@@ -285,7 +285,7 @@ test "stop sends GOAWAY and drains the connection" {
     const r = &reader.interface;
     const w = &writer.interface;
 
-    var session = try http.h2.Session.init(testing.allocator, .{
+    var session: http.h2.Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 4,
     });
@@ -432,7 +432,7 @@ fn deadlineCase(request_end_stream: bool) !void {
     const r = &reader.interface;
     const w = &writer.interface;
 
-    var session = try http.h2.Session.init(testing.allocator, .{
+    var session: http.h2.Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 4,
     });
@@ -619,7 +619,7 @@ test "the readiness engine streams two pairs before END_STREAM" {
     const r = &reader.interface;
     const w = &writer.interface;
 
-    var session = try http.h2.Session.init(testing.allocator, .{
+    var session: http.h2.Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 4,
     });

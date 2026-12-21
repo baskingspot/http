@@ -1090,7 +1090,7 @@ const DeadListenerHandler = struct {
 
 fn testDeadListener(comptime Wait: type) !void {
     const ServerType = Server(Wait);
-    var server = try ServerType.init(
+    var server: ServerType = try .init(
         testing.io,
         try .parseLiteral("127.0.0.1:0"),
         DeadListenerHandler.value(),

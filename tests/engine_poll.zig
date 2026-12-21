@@ -202,7 +202,7 @@ const TestApp = struct {
             const ctx = try exchange.arena.create(DeferredCtx);
             ctx.* = .{};
             try exchange.deferResponse(ctx, deferredResume, deferredCancel, .{});
-            const thread = try std.Thread.spawn(
+            const thread: std.Thread = try .spawn(
                 .{},
                 wakeDeferred,
                 .{ testing.io, exchange },

@@ -1607,7 +1607,7 @@ test "informational response does not become the final head" {
     @memcpy(server_bytes[server_used..][0..settings_bytes.len], settings_bytes);
     server_used += settings_bytes.len;
 
-    var storage = try hpack.TableStorage.init(testing.allocator, 4096);
+    var storage: hpack.TableStorage = try .init(testing.allocator, 4096);
     defer storage.deinit(testing.allocator);
     var encoder: hpack.Encoder = .init(storage);
     var block_buffer: [1024]u8 = undefined;

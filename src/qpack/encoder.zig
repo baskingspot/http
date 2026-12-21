@@ -133,7 +133,7 @@ pub const Encoder = struct {
     /// SETTINGS arrive; call `setMaxTableCapacity` first (§3.2.3).
     pub fn initDynamic(storage: TableStorage, pending: []u8) Encoder {
         return .{
-            .table = DynamicTable.init(storage),
+            .table = .init(storage),
             .max_table_capacity = 0,
             .blocked_streams = 0,
             .known_received_count = 0,
@@ -976,7 +976,7 @@ fn roundTrip(headers: Headers) !void {
 }
 
 fn applyPending(encoder: *Encoder, decoder: *decoder_mod.Decoder) !void {
-    var cursor = Cursor.init(encoder.pendingInstructions());
+    var cursor: Cursor = .init(encoder.pendingInstructions());
     var out: [512]u8 = undefined;
     var scratch: [512]u8 = undefined;
     while (!cursor.atEnd()) {

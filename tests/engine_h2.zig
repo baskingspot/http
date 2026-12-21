@@ -358,7 +358,7 @@ test "the direct engine serves a request over a socket" {
     const r = &reader.interface;
     const w = &writer.interface;
 
-    var session = try http.h2.Session.init(testing.allocator, .{
+    var session: http.h2.Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 4,
     });
@@ -410,7 +410,7 @@ test "the direct engine sends a trailer section after the body" {
     const r = &reader.interface;
     const w = &writer.interface;
 
-    var session = try http.h2.Session.init(testing.allocator, .{
+    var session: http.h2.Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 4,
     });
@@ -808,7 +808,7 @@ test "the engine copies a stack-built trailer section" {
     const r = &reader.interface;
     const w = &writer.interface;
 
-    var session = try http.h2.Session.init(testing.allocator, .{
+    var session: http.h2.Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 4,
     });
@@ -885,7 +885,7 @@ test "the nginx2root window sequence ends in a flow-control GOAWAY" {
 
     // A client session only to produce a valid HPACK HEADERS frame. Its own
     // preface and SETTINGS are discarded; the raw client below writes those.
-    var encoder = try http.h2.Session.init(testing.allocator, .{ .role = .client });
+    var encoder: http.h2.Session = try .init(testing.allocator, .{ .role = .client });
     defer encoder.deinit(testing.allocator);
     var enc_out: [512]u8 = undefined;
     while (encoder.send(&enc_out) != 0) {}
@@ -903,7 +903,7 @@ test "the nginx2root window sequence ends in a flow-control GOAWAY" {
 
     // SETTINGS_INITIAL_WINDOW_SIZE = 0: the server can send response headers
     // but no response DATA until the client grants stream credit.
-    var settings = http.h2.frame.Writer.init(&frame_buf);
+    var settings: http.h2.frame.Writer = .init(&frame_buf);
     try settings.begin(.settings, 0, 0);
     try settings.int(u16, @backingInt(http.h2.frame.SettingId.initial_window_size));
     try settings.int(u32, 0);
@@ -912,7 +912,7 @@ test "the nginx2root window sequence ends in a flow-control GOAWAY" {
 
     // Raise the connection send window to its maximum, as the exploit does.
     const raise: u31 = @intCast(http.h2.flow.max_window - 65_535);
-    var update = http.h2.frame.Writer.init(&frame_buf);
+    var update: http.h2.frame.Writer = .init(&frame_buf);
     try update.begin(.window_update, 0, 0);
     try update.int(u32, raise);
     update.end();
@@ -923,7 +923,7 @@ test "the nginx2root window sequence ends in a flow-control GOAWAY" {
     // The server has queued the response head and wants to send five bytes of
     // body but has no stream window. Grant exactly those five bytes: the DATA
     // consumes five from the connection window.
-    var stream_update = http.h2.frame.Writer.init(&frame_buf);
+    var stream_update: http.h2.frame.Writer = .init(&frame_buf);
     try stream_update.begin(.window_update, 0, 1);
     try stream_update.int(u32, 5);
     stream_update.end();
@@ -959,13 +959,13 @@ test "the nginx2root window sequence ends in a flow-control GOAWAY" {
 
     // Put the connection window back at its maximum. In nginx the reset below
     // then adds the queued DATA's credit a second time.
-    var conn_update = http.h2.frame.Writer.init(&frame_buf);
+    var conn_update: http.h2.frame.Writer = .init(&frame_buf);
     try conn_update.begin(.window_update, 0, 0);
     try conn_update.int(u32, 5);
     conn_update.end();
     try w.writeAll(conn_update.written());
 
-    var reset = http.h2.frame.Writer.init(&frame_buf);
+    var reset: http.h2.frame.Writer = .init(&frame_buf);
     try reset.begin(.rst_stream, 0, 1);
     try reset.int(u32, @backingInt(http.h2.frame.ErrorCode.cancel));
     reset.end();
@@ -974,7 +974,7 @@ test "the nginx2root window sequence ends in a flow-control GOAWAY" {
 
     // One past the maximum. nginx accepted this after its unsigned check
     // underflowed; this server must answer with GOAWAY(FLOW_CONTROL_ERROR).
-    var over = http.h2.frame.Writer.init(&frame_buf);
+    var over: http.h2.frame.Writer = .init(&frame_buf);
     try over.begin(.window_update, 0, 0);
     try over.int(u32, 1);
     over.end();

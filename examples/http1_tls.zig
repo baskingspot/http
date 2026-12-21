@@ -124,7 +124,7 @@ fn serveConnection(gpa: Allocator, io: Io, stream: Io.net.Stream) !void {
     const cert = try fixture.decodeLeaf(&cert_buf);
     const scalar = try fixture.decodeScalar();
 
-    var signer = try tls.signature.PrivateKey.fromP256Scalar(&scalar);
+    var signer: tls.signature.PrivateKey = try .fromP256Scalar(&scalar);
     defer signer.deinit();
 
     var conn: tls_std.Server = undefined;

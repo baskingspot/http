@@ -661,10 +661,10 @@ test "index 0 and an index past the tables are errors (RFC 7541 §6.1)" {
     // A decoding error poisons the decoder; each case below starts afresh.
     try testing.expectError(error.Desynchronized, decoder.decode("\x82", &out, &out_bytes));
     // 62 is the first dynamic index, and the table is empty.
-    decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    decoder = .init(try .initBuffer(&table_memory, 128));
     try testing.expectError(error.InvalidIndex, decoder.decode("\xbe", &out, &out_bytes));
     // A literal with an indexed name that does not exist.
-    decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    decoder = .init(try .initBuffer(&table_memory, 128));
     try testing.expectError(error.InvalidIndex, decoder.decode("\x7e\x00", &out, &out_bytes));
 }
 
@@ -678,7 +678,7 @@ test "a block that ends before a string is truncated, not out of bounds" {
     // Literal with a new name, but the name string never starts.
     try testing.expectError(error.Truncated, decoder.decode("\x40\x00", &out, &out_bytes));
     // Literal with an indexed name, but the value string never starts.
-    decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    decoder = .init(try .initBuffer(&table_memory, 128));
     try testing.expectError(error.Truncated, decoder.decode("\x01", &out, &out_bytes));
 }
 
@@ -692,10 +692,10 @@ test "a truncated block and an oversized integer are errors" {
     // A name length with no name.
     try testing.expectError(error.Truncated, decoder.decode("\x40\x0a", &out, &out_bytes));
     // A value length longer than the rest of the block.
-    decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    decoder = .init(try .initBuffer(&table_memory, 128));
     try testing.expectError(error.Truncated, decoder.decode("\x40\x00\x0aab", &out, &out_bytes));
     // Continuation octets past 32 bits.
-    decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    decoder = .init(try .initBuffer(&table_memory, 128));
     try testing.expectError(
         error.InvalidInteger,
         decoder.decode("\xff\xff\xff\xff\xff\xff\xff", &out, &out_bytes),
@@ -715,7 +715,7 @@ test "bad Huffman data is an error, and the caller's space is separate" {
 
     // A caller's array that is too small is not the peer's fault: with the
     // table in step, the decoder stays usable.
-    decoder = Decoder.init(try .initBuffer(&table_memory, 128));
+    decoder = .init(try .initBuffer(&table_memory, 128));
     var small_out: [1]Header = undefined;
     try testing.expectError(
         error.TooManyHeaders,
@@ -848,15 +848,15 @@ test "a decoding error after the fields run out still wins" {
         error.TableSizeUpdateNotFirst,
         decoder.decode("\x82\x86\x20", &out, &out_bytes),
     );
-    decoder = Decoder.init(try .initBuffer(&table_memory, 64));
+    decoder = .init(try .initBuffer(&table_memory, 64));
     try testing.expectError(error.InvalidIndex, decoder.decode("\x82\x86\xbe", &out, &out_bytes));
-    decoder = Decoder.init(try .initBuffer(&table_memory, 64));
+    decoder = .init(try .initBuffer(&table_memory, 64));
     try testing.expectError(
         error.Truncated,
         decoder.decode("\x82\x86\x40\x01a\x05ab", &out, &out_bytes),
     );
 
-    decoder = Decoder.init(try .initBuffer(&table_memory, 64));
+    decoder = .init(try .initBuffer(&table_memory, 64));
     // The first field fills out_bytes but for the name `b`. The value's first
     // code has no room, and its padding is a zero bit (§5.2).
     try testing.expectError(
@@ -1062,7 +1062,7 @@ test "fuzz decoding: arrays that run out leave the table a roomy decode leaves" 
 }
 
 test "an allocated TableStorage decodes" {
-    var storage = try TableStorage.init(testing.allocator, 4096);
+    var storage: TableStorage = try .init(testing.allocator, 4096);
     defer storage.deinit(testing.allocator);
     var decoder: Decoder = .init(storage);
 

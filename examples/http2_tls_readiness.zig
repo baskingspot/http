@@ -60,7 +60,7 @@ pub fn main(init: std.process.Init) !void {
     var cert_buf: [1024]u8 = undefined;
     const cert = try tls_fixture.decodeCert(&cert_buf);
     const scalar_buf = try tls_fixture.decodeScalar();
-    var signer = try tls.signature.PrivateKey.fromP256Scalar(&scalar_buf);
+    var signer: tls.signature.PrivateKey = try .fromP256Scalar(&scalar_buf);
     defer signer.deinit();
 
     var server = try Engine.Server.init(io, address, App.handler(), .{

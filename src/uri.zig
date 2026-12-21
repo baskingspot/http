@@ -181,7 +181,7 @@ test "a URL splits into the fields a request needs" {
         },
     };
     for (cases) |case| {
-        const url = try Url.parse(testing.allocator, case.text);
+        const url: Url = try .parse(testing.allocator, case.text);
         defer url.deinit(testing.allocator);
         try testing.expectEqual(case.scheme, url.scheme);
         try testing.expectEqualStrings(case.authority, url.authority);
@@ -290,7 +290,7 @@ fn directory(target: []const u8) []const u8 {
 test "a redirect location resolves against the base URL" {
     var storage: std.ArrayList(u8) = .empty;
     defer storage.deinit(testing.allocator);
-    const base = try Url.parse(testing.allocator, "https://example.com/a/b?q=1");
+    const base: Url = try .parse(testing.allocator, "https://example.com/a/b?q=1");
     const cases = [_]struct { location: []const u8, expected: []const u8 }{
         .{ .location = "https://other.test/x", .expected = "https://other.test/x" },
         .{ .location = "//other.test/x", .expected = "https://other.test/x" },

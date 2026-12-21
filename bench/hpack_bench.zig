@@ -132,7 +132,7 @@ pub fn benchmarkHpackLookupMap(b: *testingx.B) !void {
 
 pub fn benchmarkHpackEncodeMany(b: *testingx.B) !void {
     var table_memory: http.hpack.TableStorage.Buffer(8192) = undefined;
-    var encoder = http.hpack.Encoder.init(try .initBuffer(&table_memory, 8192));
+    var encoder: http.hpack.Encoder = .init(try .initBuffer(&table_memory, 8192));
 
     var names: [128][16]u8 = undefined;
     var values: [128][8]u8 = undefined;

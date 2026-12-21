@@ -73,7 +73,7 @@ pub const ParsedHeader = struct {
 /// Parse the type and length without the payload. On `error.Incomplete` the
 /// buffer did not hold both varints.
 pub fn parseHeader(buf: []const u8) Error!ParsedHeader {
-    var cursor = Cursor.init(buf);
+    var cursor: Cursor = .init(buf);
     const frame_type = varint.decode(&cursor) catch return error.Incomplete;
     if (isReserved(frame_type)) return error.Reserved;
     const length = varint.decode(&cursor) catch return error.Incomplete;
@@ -95,7 +95,7 @@ pub const Settings = struct {
 
     /// Validate the whole sequence. A pair cut short is `InvalidLength`.
     pub fn parse(payload: []const u8) Error!Settings {
-        var cursor = Cursor.init(payload);
+        var cursor: Cursor = .init(payload);
         while (!cursor.atEnd()) {
             _ = varint.decode(&cursor) catch return error.InvalidLength;
             _ = varint.decode(&cursor) catch return error.InvalidLength;
@@ -173,7 +173,7 @@ fn parseBody(frame_type: FrameType, payload: []const u8) Error!Body {
         .cancel_push => .{ .cancel_push = try exactVarint(payload) },
         .settings => .{ .settings = try Settings.parse(payload) },
         .push_promise => blk: {
-            var cursor = Cursor.init(payload);
+            var cursor: Cursor = .init(payload);
             const push_id = varint.decode(&cursor) catch return error.InvalidLength;
             break :blk .{ .push_promise = .{
                 .push_id = push_id,
@@ -191,7 +191,7 @@ fn parseBody(frame_type: FrameType, payload: []const u8) Error!Body {
 
 /// One varint that must consume the whole payload.
 fn exactVarint(payload: []const u8) Error!u62 {
-    var cursor = Cursor.init(payload);
+    var cursor: Cursor = .init(payload);
     const value = varint.decode(&cursor) catch return error.InvalidLength;
     if (!cursor.atEnd()) return error.InvalidLength;
     return value;
@@ -376,12 +376,12 @@ test "the reader consumes a header even when its payload has not arrived" {
     const bytes = [_]u8{ 0x00, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, 0x01, 0x01, 0xee };
 
     // The header alone: it is consumed, and there is nothing to return yet.
-    var cursor = Cursor.init(bytes[0..2]);
+    var cursor: Cursor = .init(bytes[0..2]);
     try testing.expectError(error.Incomplete, reader.next(&cursor));
     try testing.expectEqual(@as(usize, 2), cursor.pos);
 
     // Header plus four payload bytes, as a caller that feeds only new bytes.
-    cursor = Cursor.init(bytes[2..6]);
+    cursor = .init(bytes[2..6]);
     const first = try reader.next(&cursor);
     try testing.expectEqual(FrameType.data, first.header.frame_type);
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4 }, first.payload);
@@ -389,7 +389,7 @@ test "the reader consumes a header even when its payload has not arrived" {
     try testing.expectEqual(@as(usize, 4), cursor.pos);
 
     // The rest of the first frame and the whole second frame, one call each.
-    cursor = Cursor.init(bytes[6..]);
+    cursor = .init(bytes[6..]);
     const second = try reader.next(&cursor);
     try testing.expectEqualSlices(u8, &.{ 5, 6, 7, 8 }, second.payload);
     try testing.expect(second.end);
@@ -405,7 +405,7 @@ test "the reader consumes a header even when its payload has not arrived" {
 
 test "a zero-length frame is one chunk" {
     var reader: Reader = .init();
-    var cursor = Cursor.init(&.{ 0x00, 0x00 });
+    var cursor: Cursor = .init(&.{ 0x00, 0x00 });
     const chunk = try reader.next(&cursor);
     try testing.expectEqual(FrameType.data, chunk.header.frame_type);
     try testing.expectEqualStrings("", chunk.payload);

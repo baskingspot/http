@@ -269,7 +269,7 @@ pub const Connection = struct {
             .handler = options.handler,
             .session = session,
             .slots = slots,
-            .pool = SlotPool.init(slots),
+            .pool = .init(slots),
             .body_bytes = options.body_bytes,
             .arena_retain_bytes = options.arena_retain_bytes,
             .body_mode = options.body_mode,
@@ -975,7 +975,7 @@ fn copyHead(arena: Allocator, source: head.RequestHead) !head.RequestHead {
     const protocol = if (source.protocol) |value| carve(scalars, &at, value) else null;
 
     return .{
-        .method = Method.parse(method_token),
+        .method = .parse(method_token),
         .scheme = scheme,
         .authority = authority,
         .path = path,

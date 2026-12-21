@@ -592,7 +592,7 @@ test "an expiry finishes the response it started, not a second one" {
 
     var app: DeadlineApp = .{};
     var server: Server = .{ .io = io, .listener = &listener, .handler = app.handler() };
-    const thread = try std.Thread.spawn(.{}, Server.run, .{&server});
+    const thread: std.Thread = try .spawn(.{}, Server.run, .{&server});
     defer thread.join();
     defer if (server.result) |err| {
         if (err != error.ReadFailed) std.debug.panic("server failed: {s}", .{@errorName(err)});
@@ -664,7 +664,7 @@ const FutureWakeApp = struct {
             });
             // A hundred milliseconds out, so only the timer, and not the
             // input path, can produce the second turn.
-            const now = try time.Timestamp.fromStd(Io.Timestamp.now(self.io, .awake));
+            const now: time.Timestamp = try .fromStd(Io.Timestamp.now(self.io, .awake));
             const wake = try now.add(try time.Duration.fromMilliseconds(100));
             exchange.setDeadline(try .init(wake));
             return exchange.waitForProgress();
@@ -696,7 +696,7 @@ test "a parked handler wakes at its future deadline with no input" {
 
     var app: FutureWakeApp = .{ .io = io };
     var server: Server = .{ .io = io, .listener = &listener, .handler = app.handler() };
-    const thread = try std.Thread.spawn(.{}, Server.run, .{&server});
+    const thread: std.Thread = try .spawn(.{}, Server.run, .{&server});
     defer thread.join();
     defer if (server.result) |err| {
         if (err != error.ReadFailed) std.debug.panic("server failed: {s}", .{@errorName(err)});

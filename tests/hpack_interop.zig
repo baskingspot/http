@@ -32,7 +32,7 @@ const messages = .{
 
 test "the fixture's blocks decode, in order, on one table" {
     var table_memory: http.hpack.TableStorage.Buffer(4096) = undefined;
-    var decoder = http.hpack.Decoder.init(try .initBuffer(&table_memory, 4096));
+    var decoder: http.hpack.Decoder = .init(try .initBuffer(&table_memory, 4096));
 
     var got: [32]http.Header = undefined;
     var expected: [32]http.Header = undefined;

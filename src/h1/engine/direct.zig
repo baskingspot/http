@@ -472,7 +472,7 @@ test "serve a chunked response stream" {
     client_address.setPort(listener.socket.address.getPort());
 
     var client: TestClient = .{ .io = testing.io, .address = client_address };
-    const thread = try std.Thread.spawn(.{}, TestClient.run, .{&client});
+    const thread: std.Thread = try .spawn(.{}, TestClient.run, .{&client});
     var joined = false;
     defer if (!joined) thread.join();
 
@@ -508,7 +508,7 @@ test "serve one connection" {
     client_address.setPort(listener.socket.address.getPort());
 
     var client: TestClient = .{ .io = testing.io, .address = client_address };
-    const thread = try std.Thread.spawn(.{}, TestClient.run, .{&client});
+    const thread: std.Thread = try .spawn(.{}, TestClient.run, .{&client});
     var joined = false;
     defer if (!joined) thread.join();
 

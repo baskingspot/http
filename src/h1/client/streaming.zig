@@ -80,7 +80,7 @@ pub const Client = struct {
             .allocator = config.allocator,
             .reader = reader,
             .writer = writer,
-            .arena = std.heap.ArenaAllocator.init(config.allocator),
+            .arena = .init(config.allocator),
             .conn = undefined,
             .recv = undefined,
             .header_storage = header_storage,
@@ -100,7 +100,7 @@ pub const Client = struct {
             .dirty = false,
             .pending = &.{},
         };
-        self.conn = h1.ClientConn.init(.{
+        self.conn = .init(.{
             .recv_buffer = &self.recv,
             .headers = header_storage,
             .trailers = &.{},

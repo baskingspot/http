@@ -403,9 +403,9 @@ pub const Session = struct {
     pub fn init(allocator: Allocator, options: Options) Error!Session {
         try validateOptions(options);
 
-        var decoder_storage = try hpack.TableStorage.init(allocator, options.header_table_size);
+        var decoder_storage: hpack.TableStorage = try .init(allocator, options.header_table_size);
         errdefer decoder_storage.deinit(allocator);
-        var encoder_storage = try hpack.TableStorage.init(allocator, options.header_table_size);
+        var encoder_storage: hpack.TableStorage = try .init(allocator, options.header_table_size);
         errdefer encoder_storage.deinit(allocator);
 
         const in_buf = try allocator.alloc(u8, 9 + options.max_frame_size);
@@ -439,7 +439,7 @@ pub const Session = struct {
         var self: Session = .{
             .options = options,
             .state = .open,
-            .ids = stream.Ids.init(options.role),
+            .ids = .init(options.role),
             .streams = streams,
             .removed_streams = 0,
             .active_local = 0,
@@ -456,10 +456,10 @@ pub const Session = struct {
                 .max_header_list_size = options.max_header_list_size,
             },
             .remote = .{},
-            .conn_send = flow.Window.init(65_535),
-            .conn_recv = flow.Window.init(65_535),
-            .encoder = hpack.Encoder.init(encoder_storage),
-            .decoder = hpack.Decoder.init(decoder_storage),
+            .conn_send = .init(65_535),
+            .conn_recv = .init(65_535),
+            .encoder = .init(encoder_storage),
+            .decoder = .init(decoder_storage),
             .encoder_storage = encoder_storage,
             .decoder_storage = decoder_storage,
             .in_buf = in_buf,
@@ -470,7 +470,7 @@ pub const Session = struct {
             .settings_acked = false,
             .goaway_received = false,
             .goaway_sent = false,
-            .block = header_block.Assembler.init(block_buf),
+            .block = .init(block_buf),
             .pending = null,
             .field_headers = field_headers,
             .field_bytes = field_bytes,
@@ -2294,7 +2294,7 @@ test "a refused stream keeps its DATA out of the connection" {
         refused_body.rst_stream.error_code,
     );
 
-    writer = frame.Writer.init(&raw);
+    writer = .init(&raw);
     try writer.begin(.data, 0, 3);
     try writer.bytes("x");
     writer.end();
@@ -2577,7 +2577,7 @@ fn expectOversizedTrailersReset(
     server.encoder.huffman = false;
     const ids = try openTwoStreams(&client, &server, allocator);
 
-    var fields = try TestFields.init(allocator, field_count, value_len);
+    var fields: TestFields = try .init(allocator, field_count, value_len);
     defer fields.deinit(allocator);
     _ = try feedTrailers(&server, &client, ids[0], fields.items, fragment);
     switch ((try client.nextEvent(allocator)).?) {
@@ -2638,7 +2638,7 @@ test "a field section within a large advertised limit is never cut short" {
 
     // 1,300 fields count 59,990 bytes against the 65,536-byte limit: more
     // fields than a fixed cap of 1,024 slots would hold.
-    var fields = try TestFields.init(allocator, 1300, 3);
+    var fields: TestFields = try .init(allocator, 1300, 3);
     defer fields.deinit(allocator);
     _ = try feedTrailers(&server, &client, ids[0], fields.items, out_frame_payload);
     switch ((try client.nextEvent(allocator)).?) {
@@ -2671,7 +2671,7 @@ test "a late HEADERS that runs out of decode bytes on a reset stream keeps the H
     try client.submitReset(allocator, ids[0], .cancel);
     try testing.expectEqual(frame.ErrorCode.cancel, try nextReset(&client, ids[0]));
 
-    var fields = try TestFields.init(allocator, 20, 1000);
+    var fields: TestFields = try .init(allocator, 20, 1000);
     defer fields.deinit(allocator);
     _ = try feedTrailers(&server, &client, ids[0], fields.items, 8192);
     // The stream is gone, so its reset makes no event.
@@ -2837,7 +2837,7 @@ const fuzz_settings_frame = "\x00\x00\x00\x04\x00\x00\x00\x00\x00";
 test "fuzz session input never panics" {
     try testing.fuzz({}, struct {
         fn run(_: void, smith: *testing.Smith) anyerror!void {
-            var session = try Session.init(testing.allocator, .{ .role = .server });
+            var session: Session = try .init(testing.allocator, .{ .role = .server });
             defer session.deinit(testing.allocator);
 
             var input: [512]u8 = undefined;
@@ -2970,7 +2970,7 @@ test "HEADERS on a half-closed remote stream is STREAM_CLOSED" {
 }
 
 test "sendFrame drains one contiguous request header run" {
-    var session = try Session.init(testing.allocator, .{
+    var session: Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 4,
         .max_send_header_block = 64 * 1024,

@@ -42,7 +42,7 @@ test "the fixture's sections decode and re-encode, connection by connection" {
     for (fixtures.files) |section| {
         if (mem.startsWith(u8, section.name, "connection-")) {
             const capacity = try std.fmt.parseInt(usize, mem.trim(u8, section.text, " \r\n"), 10);
-            decoder = http.qpack.Decoder.init(
+            decoder = .init(
                 try http.qpack.TableStorage.initBuffer(&memory, capacity),
             );
             case = null;
@@ -76,7 +76,7 @@ test "the fixture's sections decode and re-encode, connection by connection" {
         } else if (mem.endsWith(u8, section.name, ".ours")) {
             try sameCase(case, section.name, ".ours");
 
-            var encoder = http.qpack.Encoder.init();
+            var encoder: http.qpack.Encoder = .init();
             const encoded_block = try encoder.encode(
                 &encoded,
                 .{ .items = got[0..got_count] },

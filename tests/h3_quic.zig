@@ -389,7 +389,7 @@ test "the driver serves more requests than its stream table" {
         .connection = connection,
         .control = control,
     };
-    client.session = try http.h3.Session.init(testing.allocator, .{
+    client.session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = @intCast(control.id),
         .encoder_stream = null,
@@ -666,7 +666,7 @@ test "a request head that arrives blocked is served, not reset" {
         .encoder = encoder,
         .decoder = decoder,
     };
-    client.session = try http.h3.Session.init(testing.allocator, .{
+    client.session = try .init(testing.allocator, .{
         .role = .client,
         .control_stream = @intCast(control.id),
         .encoder_stream = @intCast(encoder.id),

@@ -1411,7 +1411,7 @@ test "a 307 keeps the method and replays the body" {
     const client = try dispatch.Client.create(testing.allocator, testing.io, .{});
     defer client.destroy();
 
-    const url = try Url.parse(testing.allocator, url_text);
+    const url: Url = try .parse(testing.allocator, url_text);
     defer url.deinit(testing.allocator);
     var response = try client.send(url, .{
         .method = .POST,
@@ -1442,7 +1442,7 @@ test "a redirect chain longer than max_redirects is refused" {
     const client = try dispatch.Client.create(testing.allocator, testing.io, .{});
     defer client.destroy();
 
-    const url = try Url.parse(testing.allocator, url_text);
+    const url: Url = try .parse(testing.allocator, url_text);
     defer url.deinit(testing.allocator);
     try testing.expectError(error.TooManyRedirects, client.send(url, .{
         .method = .GET,

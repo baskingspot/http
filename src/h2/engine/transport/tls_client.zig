@@ -394,7 +394,7 @@ test "a client and server complete a handshake over pumpable buffers" {
     var scalar: [32]u8 = undefined;
     try std.base64.standard.Decoder.decode(&scalar, scalar_b64);
 
-    var private_key = try tls.signature.PrivateKey.fromP256Scalar(&scalar);
+    var private_key: tls.signature.PrivateKey = try .fromP256Scalar(&scalar);
     defer private_key.deinit();
 
     // The peer is the raw client-side handle: it exposes the same buffer
@@ -410,7 +410,10 @@ test "a client and server complete a handshake over pumpable buffers" {
     defer server_config.keypairs.secureZero();
     defer server_config.random.secureZero();
     try io.randomSecure(&server_config.random.data);
-    const credentials = try ServerHandshake.Credentials.init(.init(&.{cert}), private_key.signer());
+    const credentials: ServerHandshake.Credentials = try .init(
+        .init(&.{cert}),
+        private_key.signer(),
+    );
     try server.init(
         &.{ .handshake = .{
             .alpn_protocols = &.{"h2"},

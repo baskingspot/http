@@ -97,7 +97,7 @@ pub const Control = struct {
             .settings => |entries| {
                 if (self.settings_seen) return error.UnexpectedFrame;
 
-                var values = settings.Values.zero();
+                var values: settings.Values = .zero();
                 settings.apply(&values, entries) catch |err| switch (err) {
                     error.ReservedSetting,
                     error.DuplicateSetting,

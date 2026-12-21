@@ -34,7 +34,7 @@ pub fn benchmarkMethodBroad(b: *testingx.B) !void {
     var sink: u32 = 0;
     var index: usize = 0;
     while (try b.loop()) : (index += 1) {
-        const method = Method.parse(tokens[index % tokens.len]);
+        const method: Method = .parse(tokens[index % tokens.len]);
         sink +%= @backingInt(std.meta.activeTag(method));
     }
     b.keepAlive(sink);
@@ -45,7 +45,7 @@ pub fn benchmarkMethodGetHeavy(b: *testingx.B) !void {
     var sink: u32 = 0;
     var index: usize = 0;
     while (try b.loop()) : (index += 1) {
-        const method = Method.parse(tokens[index % tokens.len]);
+        const method: Method = .parse(tokens[index % tokens.len]);
         sink +%= @backingInt(std.meta.activeTag(method));
     }
     b.keepAlive(sink);

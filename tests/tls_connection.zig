@@ -119,7 +119,7 @@ const ServerThread = struct {
 
         var scalar: [32]u8 = undefined;
         try std.base64.standard.Decoder.decode(&scalar, leaf_scalar_b64);
-        var private_key = try tls.signature.PrivateKey.fromP256Scalar(&scalar);
+        var private_key: tls.signature.PrivateKey = try .fromP256Scalar(&scalar);
         defer private_key.deinit();
 
         var server: Server = undefined;
@@ -133,7 +133,7 @@ const ServerThread = struct {
         defer config.keypairs.secureZero();
         defer config.random.secureZero();
         try io.randomSecure(&config.random.data);
-        const credentials = try ServerHandshake.Credentials.init(
+        const credentials: ServerHandshake.Credentials = try .init(
             .init(&.{self.leaf}),
             private_key.signer(),
         );
@@ -384,7 +384,7 @@ test "the connector dials https and serves a request" {
         "https://ztls.server.test:{d}/v1/secret",
         .{harness.address.getPort()},
     );
-    const url = try http.client.Url.parse(allocator, url_text);
+    const url: http.client.Url = try .parse(allocator, url_text);
     defer url.deinit(allocator);
 
     var connector: http_tls.client.Connector = .init(.{ .trust = .{ .pem = ca_pem } });
@@ -431,7 +431,7 @@ test "a peer that skips ALPN still speaks HTTP/1.1" {
         "https://ztls.server.test:{d}/",
         .{harness.address.getPort()},
     );
-    const url = try http.client.Url.parse(allocator, url_text);
+    const url: http.client.Url = try .parse(allocator, url_text);
     defer url.deinit(allocator);
 
     var connector: http_tls.client.Connector = .init(.{ .trust = .{ .pem = ca_pem } });
@@ -456,7 +456,7 @@ test "a peer that skips ALPN still speaks HTTP/1.1" {
 
 test "the connector refuses a cleartext URL" {
     var connector: http_tls.client.Connector = .init(.{});
-    const url = try http.client.Url.parse(testing.allocator, "http://127.0.0.1:1/");
+    const url: http.client.Url = try .parse(testing.allocator, "http://127.0.0.1:1/");
     defer url.deinit(testing.allocator);
     try testing.expectError(error.PlainUnsupported, connector.handle().connect(.{
         .io = testing.io,
@@ -498,7 +498,7 @@ test "a progress hook aborts a handshake the peer never answers" {
     address.setPort(listener.socket.address.getPort());
 
     var text: [96]u8 = undefined;
-    const url = try http.client.Url.parse(
+    const url: http.client.Url = try .parse(
         allocator,
         try std.mem.print(&text, "https://ztls.server.test:{d}/", .{address.getPort()}),
     );
@@ -568,7 +568,7 @@ test "a transfer hook ends a TLS body read the peer stalled" {
     defer harness.deinit();
 
     var text: [96]u8 = undefined;
-    const url = try http.client.Url.parse(
+    const url: http.client.Url = try .parse(
         allocator,
         try std.mem.print(&text, "https://ztls.server.test:{d}/", .{harness.address.getPort()}),
     );
