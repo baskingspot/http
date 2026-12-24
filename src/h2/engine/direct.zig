@@ -8,9 +8,11 @@
 //! `h1.engine.direct`. The separate `stall_timeout` bounds reads that make no
 //! progress.
 
+const builtin = @import("builtin");
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 const posix = std.posix;
 
 const OptionalFd = @import("stdx").posix.OptionalFd;
@@ -27,6 +29,14 @@ pub const Handler = common.Handler;
 pub const Request = common.Request;
 pub const ResponseOptions = common.ResponseOptions;
 pub const BodyMode = connection_mod.BodyMode;
+
+/// A signal that drains every connection served with its `read_fd` as
+/// `Config.drain_fd`. `wake` it once; it stays raised until `deinit`.
+pub const Drain = switch (builtin.os.tag) {
+    .linux => @import("../../transport/platform_linux.zig").Stop,
+    .macos => @import("../../transport/platform_darwin.zig").Stop,
+    else => @compileError("Drain needs an eventfd or a pipe on this platform"),
+};
 
 // ast-grep-ignore: public-struct-field-default -- options bag; defaults are the policy
 pub const Config = struct {
@@ -53,6 +63,27 @@ pub const Config = struct {
     /// before `serveIo` fails with `error.ReaderStalled`. Any other progress
     /// ends the run. Zero disables the bound.
     stall_timeout: Io.Duration = .fromSeconds(10),
+    /// When this fd turns readable, the connection drains: it sends GOAWAY,
+    /// refuses new streams, and returns once its open streams finish or
+    /// `drain_timeout` passes. One `Drain` shared by every connection stops
+    /// them together. Needs `wait_fd`. While it is set, waits are a poll that
+    /// cancelation does not interrupt, so wake the drain to stop.
+    drain_fd: OptionalFd = .none,
+    /// How long a drain waits for open streams. Zero waits as long as they take.
+    drain_timeout: Io.Duration = .fromSeconds(5),
+    /// No open stream for this long starts a drain. Zero disables it.
+    idle_timeout: Io.Duration = .zero,
+    /// The connection age that starts a drain. Zero disables it.
+    total_timeout: Io.Duration = .zero,
+    /// Time from accept until the first request head; the connection closes
+    /// when it passes. Zero disables it.
+    head_timeout: Io.Duration = .zero,
+    /// Time from a request head to its END_STREAM; the connection closes when
+    /// it passes. Zero disables it.
+    ///
+    /// Every timer here is enforced while waiting only with `wait_fd`; without
+    /// it, the timers are checked when input arrives.
+    body_timeout: Io.Duration = .zero,
 };
 
 /// Accept connections until an unrecoverable accept error.
@@ -101,7 +132,27 @@ pub fn serve(
     var writer = stream.writer(io, config.write_buffer);
     var waited = config;
     waited.wait_fd = .init(stream.socket.handle);
-    try serveIo(io, &reader.interface, &writer.interface, handler, waited);
+    const ending = try serveLoop(io, &reader.interface, &writer.interface, handler, waited);
+    if (ending == .drained) linger(io, stream, config.read_buffer);
+}
+
+/// How long a drained connection reads after it stops sending.
+const linger_timeout: Io.Duration = .fromSeconds(1);
+
+/// Stop sending, then read until the peer closes or `linger_timeout` passes.
+/// A close with the peer's bytes unread makes the kernel send a reset, which
+/// can discard the GOAWAY before the peer reads it.
+fn linger(io: Io, stream: Io.net.Stream, scratch: []u8) void {
+    stream.shutdown(io, .send) catch return;
+    const until: Io.Timestamp = Io.Timestamp.now(io, .awake).addDuration(linger_timeout);
+    while (true) {
+        const current: Io.Timestamp = .now(io, .awake);
+        if (reached(current, until)) return;
+        const ready = pollInput(stream.socket.handle, until, current) catch return;
+        if (!ready) return;
+        const n = posix.read(stream.socket.handle, scratch) catch return;
+        if (n == 0) return;
+    }
 }
 
 /// Serve one connection over an already-open reader/writer pair. This is the
@@ -126,7 +177,21 @@ pub fn serveIo(
     handler: Handler,
     config: Config,
 ) !void {
+    _ = try serveLoop(io, reader, writer, handler, config);
+}
+
+const Ending = enum { closed, drained };
+
+fn serveLoop(
+    io: Io,
+    reader: *Io.Reader,
+    writer: *Io.Writer,
+    handler: Handler,
+    config: Config,
+) !Ending {
     if (config.read_buffer.len == 0) return error.NoBuffer;
+    // The drain signal is polled together with the socket.
+    if (config.drain_fd.get() != null and config.wait_fd.get() == null) return error.NoWaitFd;
 
     var conn: Connection = try .init(.{
         .allocator = config.allocator,
@@ -136,8 +201,14 @@ pub fn serveIo(
         .arena_retain_bytes = config.common.arena_retain_bytes,
         .session = config.session,
         .body_mode = config.body_mode,
+        .head_timeout = config.head_timeout,
+        .body_timeout = config.body_timeout,
     });
     defer conn.deinit();
+
+    const started: Io.Timestamp = .now(io, .awake);
+    conn.start(started);
+    var lifetime: Lifetime = .{ .config = &config, .idle_since = started };
 
     var out_buffer: [4096]u8 = undefined;
     var stall_started: ?Io.Timestamp = null;
@@ -158,7 +229,19 @@ pub fn serveIo(
         }
         if (conn.isClosed()) {
             try flush(&conn, writer, &out_buffer);
-            return;
+            return .closed;
+        }
+        switch (lifetime.check(&conn, now, started)) {
+            .serve => {},
+            .drain => {
+                // Loop so the GOAWAY is flushed before the wait.
+                try lifetime.beginDrain(&conn, now);
+                continue;
+            },
+            .close => {
+                try flush(&conn, writer, &out_buffer);
+                return if (lifetime.draining) .drained else .closed;
+            },
         }
 
         // Serve the bytes the reader already holds before touching the
@@ -168,17 +251,25 @@ pub fn serveIo(
         // rest of the caller's buffer after copying what it had.
         var n = takeBuffered(reader, config.read_buffer);
         if (n == 0) {
-            // A parked handler armed a wake time. Wait for input or that time,
-            // whichever comes first, so the wake is delivered without cross
-            // traffic on the connection.
-            if (try waitOrWake(io, &conn, config.wait_fd)) {
-                stall_started = null;
-                continue;
+            // A parked handler's wake time, a connection timer, or the drain
+            // signal can end the wait before input does, so it is delivered
+            // without cross traffic on the connection.
+            switch (try waitForInput(io, &conn, &lifetime, started)) {
+                .input => {},
+                .timer => {
+                    stall_started = null;
+                    continue;
+                },
+                .drain => {
+                    try lifetime.beginDrain(&conn, .now(io, .awake));
+                    stall_started = null;
+                    continue;
+                },
             }
 
             var vecs: [1][]u8 = .{config.read_buffer};
             n = reader.readVec(&vecs) catch |err| switch (err) {
-                error.EndOfStream => return,
+                error.EndOfStream => return .closed,
                 error.ReadFailed => return err,
             };
             if (n == 0) {
@@ -229,7 +320,7 @@ pub fn serveIo(
             };
             if (conn.isClosed()) {
                 try flush(&conn, writer, &out_buffer);
-                return;
+                return .closed;
             }
         }
     }
@@ -247,16 +338,114 @@ fn takeBuffered(reader: *Io.Reader, read_buffer: []u8) usize {
     return take;
 }
 
-/// Wait for the earliest handler wake without missing input. True means the
-/// wait ended at the wake time, or the wake is already due: the caller loops
-/// and `drive` delivers it. False means input is waiting, or no wake is armed
-/// or no fd was given, and the caller takes the plain blocking read.
-fn waitOrWake(io: Io, conn: *Connection, fd: OptionalFd) !bool {
-    const wake_at = conn.wakeDeadline() orelse return false;
-    const fd_value = fd.get() orelse return false;
+/// The connection-level timers: the drain, idle and age, and the engine's own
+/// head and body deadlines.
+const Lifetime = struct {
+    config: *const Config,
+    /// When the connection last had no open stream; null while one is open.
+    idle_since: ?Io.Timestamp,
+    /// `Connection.requests_started` when `check` last ran.
+    requests_seen: u64 = 0,
+    draining: bool = false,
+    drain_until: ?Io.Timestamp = null,
+
+    const Action = enum { serve, drain, close };
+
+    fn check(
+        self: *Lifetime,
+        conn: *const Connection,
+        now: Io.Timestamp,
+        started: Io.Timestamp,
+    ) Action {
+        if (conn.deadline()) |at| {
+            if (reached(now, at)) return .close;
+        }
+        if (self.draining) {
+            if (!conn.hasActiveStreams() and !conn.hasPendingOutput()) return .close;
+            if (self.drain_until) |until| {
+                if (reached(now, until)) return .close;
+            }
+            return .serve;
+        }
+        const started_any = conn.requests_started != self.requests_seen;
+        self.requests_seen = conn.requests_started;
+        if (conn.hasActiveStreams()) {
+            self.idle_since = null;
+        } else if (self.idle_since == null or started_any) {
+            self.idle_since = now;
+        }
+        if (self.drainAt(started)) |at| {
+            if (reached(now, at)) return .drain;
+        }
+        return .serve;
+    }
+
+    fn beginDrain(self: *Lifetime, conn: *Connection, now: Io.Timestamp) !void {
+        assert(!self.draining);
+        try conn.beginDrain();
+        self.draining = true;
+        if (self.config.drain_timeout.nanoseconds > 0) {
+            self.drain_until = now.addDuration(self.config.drain_timeout);
+        }
+    }
+
+    /// When idleness or age starts a drain, if either is set.
+    fn drainAt(self: *const Lifetime, started: Io.Timestamp) ?Io.Timestamp {
+        var at: ?Io.Timestamp = null;
+        if (self.config.total_timeout.nanoseconds > 0) {
+            at = started.addDuration(self.config.total_timeout);
+        }
+        if (self.config.idle_timeout.nanoseconds > 0) {
+            if (self.idle_since) |since| {
+                at = earlier(at, since.addDuration(self.config.idle_timeout));
+            }
+        }
+        return at;
+    }
+
+    /// The earliest time `check` can answer differently.
+    fn deadline(
+        self: *const Lifetime,
+        conn: *const Connection,
+        started: Io.Timestamp,
+    ) ?Io.Timestamp {
+        const at = conn.deadline();
+        if (self.draining) return earlier(at, self.drain_until);
+        return earlier(at, self.drainAt(started));
+    }
+};
+
+const Wait = enum { input, timer, drain };
+
+/// Wait for input, the earliest timer, or the drain signal. `.input` with no
+/// fd to poll, or nothing to wait for, sends the caller to the plain blocking
+/// read. `.timer` means a handler wake or a connection timer is due: the
+/// caller loops and `drive` or `Lifetime.check` acts on it.
+fn waitForInput(io: Io, conn: *Connection, lifetime: *const Lifetime, started: Io.Timestamp) !Wait {
+    const fd = lifetime.config.wait_fd.get() orelse return .input;
+    // The drain fd stays readable once woken, so a draining connection stops polling it.
+    const drain_fd = if (lifetime.draining) null else lifetime.config.drain_fd.get();
+    const until = earlier(conn.wakeDeadline(), lifetime.deadline(conn, started));
+    if (until == null and drain_fd == null) return .input;
+
     const current: Io.Timestamp = .now(io, .awake);
-    if (current.nanoseconds >= wake_at.nanoseconds) return true;
-    return !(try pollInput(fd_value, wake_at, current));
+    if (until) |at| {
+        if (reached(current, at)) return .timer;
+    }
+    const ready = try pollReady(fd, drain_fd, until, current);
+    if (ready.drain) return .drain;
+    if (ready.input) return .input;
+    return .timer;
+}
+
+fn reached(now: Io.Timestamp, at: Io.Timestamp) bool {
+    return now.nanoseconds >= at.nanoseconds;
+}
+
+fn earlier(a: ?Io.Timestamp, b: ?Io.Timestamp) ?Io.Timestamp {
+    const x = a orelse return b;
+    const y = b orelse return a;
+    return if (y.nanoseconds < x.nanoseconds) y else x;
 }
 
 /// Wait for input after an empty read. A handler wake still runs first. An
@@ -294,6 +483,16 @@ fn waitForStalledInput(
 
 /// True means input or a hangup is ready. False means the deadline expired.
 fn pollInput(fd: posix.fd_t, deadline: ?Io.Timestamp, current: Io.Timestamp) !bool {
+    return (try pollReady(fd, null, deadline, current)).input;
+}
+
+/// Input or a hangup on `fd`, the drain signal, or neither once the deadline expired.
+fn pollReady(
+    fd: posix.fd_t,
+    drain_fd: ?posix.fd_t,
+    deadline: ?Io.Timestamp,
+    current: Io.Timestamp,
+) !struct { input: bool, drain: bool } {
     var ms: i32 = -1;
     if (deadline) |at| {
         const remaining = at.nanoseconds - current.nanoseconds;
@@ -303,15 +502,16 @@ fn pollInput(fd: posix.fd_t, deadline: ?Io.Timestamp, current: Io.Timestamp) !bo
             std.math.maxInt(i32),
         ));
     }
-    var fds = [_]posix.pollfd{.{
-        .fd = fd,
-        .events = posix.POLL.IN,
-        .revents = 0,
-    }};
-    _ = try posix.poll(&fds, ms);
-    return fds[0].revents & (posix.POLL.IN |
-        posix.POLL.HUP |
-        posix.POLL.ERR) != 0;
+    var fds = [_]posix.pollfd{
+        .{ .fd = fd, .events = posix.POLL.IN, .revents = 0 },
+        .{ .fd = drain_fd orelse -1, .events = posix.POLL.IN, .revents = 0 },
+    };
+    const ready_mask = posix.POLL.IN | posix.POLL.HUP | posix.POLL.ERR;
+    _ = try posix.poll(fds[0..if (drain_fd == null) 1 else 2], ms);
+    return .{
+        .input = fds[0].revents & ready_mask != 0,
+        .drain = drain_fd != null and fds[1].revents & ready_mask != 0,
+    };
 }
 
 fn flush(conn: *Connection, w: *Io.Writer, out: []u8) !void {

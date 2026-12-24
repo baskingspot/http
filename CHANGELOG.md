@@ -79,6 +79,12 @@ All notable changes to http are recorded here. The format follows
 - `h2.session.Options.reset_budget` (default 256, zero disables): peer resets
   past it, net of completed streams, end the connection with GOAWAY
   ENHANCE_YOUR_CALM (CVE-2023-44487).
+- `h2.engine.direct.Config.drain_fd` with `Drain`: one `wake` makes every
+  connection send GOAWAY, finish its streams within `drain_timeout`, and close;
+  cancelation alone no longer stops a connection waiting with it set.
+- `h2.engine.direct.Config.idle_timeout` and `total_timeout` start a drain, and
+  `head_timeout` and `body_timeout` close the connection; all need `wait_fd`,
+  which `serve` sets.
 
 ### Changed
 
@@ -128,6 +134,9 @@ All notable changes to http are recorded here. The format follows
   collided and no consumer built at all. A consumer fetches quic even when it
   uses only `http.h1`; a consumer that also depends on quic must pin the same
   commit, or the build has two quic packages.
+- A drained `h2.engine.direct.serve` connection shuts down its sending side and
+  reads for up to one second before closing, so the peer gets the GOAWAY rather
+  than a reset.
 
 ### Fixed
 

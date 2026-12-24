@@ -251,6 +251,9 @@ pub const Connection = struct {
     head_timeout: Io.Duration,
     body_timeout: Io.Duration,
     head_deadline: ?Io.Timestamp,
+    /// Requests started so far. A request can start and finish within one
+    /// `drive`, which `hasActiveStreams` never shows, so idleness reads this.
+    requests_started: u64,
 
     pub fn init(options: Options) !Connection {
         var session_options = options.session;
@@ -276,6 +279,7 @@ pub const Connection = struct {
             .head_timeout = options.head_timeout,
             .body_timeout = options.body_timeout,
             .head_deadline = null,
+            .requests_started = 0,
         };
     }
 
@@ -312,6 +316,11 @@ pub const Connection = struct {
 
     pub fn hasPendingOutput(self: *const Connection) bool {
         return self.session.hasPendingOutput();
+    }
+
+    /// True from a request head until its exchange completes.
+    pub fn hasActiveStreams(self: *const Connection) bool {
+        return self.pool.state.used_head != SlotPool.none;
     }
 
     /// Queue a GOAWAY and leave the connection open for its active streams.
@@ -391,6 +400,7 @@ pub const Connection = struct {
                     );
                     return;
                 };
+                self.requests_started += 1;
                 const slot = self.pool.get(handle);
                 slot.stream_id = request.stream_id;
                 slot.body = .empty;
