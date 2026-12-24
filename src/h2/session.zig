@@ -880,15 +880,19 @@ pub const Session = struct {
             self.ids.acceptRemote(id) catch {
                 return self.connectionError(allocator, .protocol_error);
             };
+            if (self.goaway_sent) {
+                // Above our GOAWAY's last stream ID (RFC 9113 §6.8). REFUSED_STREAM
+                // tells the peer nothing ran, so it can retry on a new connection.
+                self.rememberClosed(id, true);
+                return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
+            }
             const stream_limit = self.local.max_concurrent_streams orelse self.options.max_streams;
             if (self.active_remote >= stream_limit or
                 self.streams.count() >= self.options.max_streams)
             {
-                try self.appendFrame(allocator, .rst_stream, 0, id, &.{
-                    0, 0, 0, @intCast(@backingInt(frame.ErrorCode.refused_stream)),
-                });
+                // The block still updates the HPACK table (RFC 9113 §4.3).
                 self.rememberClosed(id, true);
-                return null;
+                return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
             }
             try self.streams.put(allocator, id, .{
                 .state = .idle,
@@ -3029,4 +3033,81 @@ test "sendFrame drains one contiguous request header run" {
     }
     try testing.expect(saw_end_headers);
     try testing.expectEqual(run.end - run.start, sent);
+}
+
+test "a stream the peer opens after our GOAWAY is refused (RFC 9113 §6.8)" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    const first = try client.submitRequest(testing.allocator, &request_fields, false);
+    try transfer(&client, &server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+
+    // The client has not read the GOAWAY yet, so it still opens a stream.
+    try server.submitGoaway(testing.allocator, .no_error);
+    var out: [32]u8 = undefined;
+    const goaway = try takeFrame(&server, &out);
+    const goaway_body = try frame.body(goaway.header, goaway.payload);
+    try testing.expectEqual(first, goaway_body.goaway.last_stream_id);
+
+    const late = try client.submitRequest(testing.allocator, &request_fields, true);
+    try transfer(&client, &server);
+    try testing.expect((try server.nextEvent(testing.allocator)) == null);
+    const refused = try takeFrame(&server, &out);
+    const refused_body = try frame.body(refused.header, refused.payload);
+    try testing.expectEqual(late, refused.header.stream_id);
+    try testing.expectEqual(frame.ErrorCode.refused_stream, refused_body.rst_stream.error_code);
+
+    // The stream below the GOAWAY still completes.
+    _ = try client.submitData(testing.allocator, first, "x", true);
+    try transfer(&client, &server);
+    var saw_end = false;
+    while (try server.nextEvent(testing.allocator)) |event| switch (event) {
+        .data => |data| saw_end = data.end_stream,
+        else => {},
+    };
+    try testing.expect(saw_end);
+}
+
+test "a stream refused at the stream limit still decodes its header block (RFC 9113 §4.3)" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server, .max_streams = 1 });
+    defer server.deinit(testing.allocator);
+
+    const custom = request_fields ++ [_]Header{.{ .name = "x-custom", .value = "abcdefgh" }};
+    // Both leave before the client learns the limit, as at connection start.
+    const first = try client.submitRequest(testing.allocator, &request_fields, false);
+    _ = try client.submitRequest(testing.allocator, &custom, true);
+    try transfer(&client, &server);
+    while (try server.nextEvent(testing.allocator)) |_| {}
+    try transfer(&server, &client);
+    while (try client.nextEvent(testing.allocator)) |_| {}
+    try transfer(&client, &server);
+    while (try server.nextEvent(testing.allocator)) |_| {}
+
+    _ = try client.submitData(testing.allocator, first, "", true);
+    try transfer(&client, &server);
+    while (try server.nextEvent(testing.allocator)) |_| {}
+    try server.submitResponse(testing.allocator, first, .{ .status = .ok }, true);
+    try transfer(&server, &client);
+    while (try client.nextEvent(testing.allocator)) |_| {}
+
+    // The client's encoder now refers to "x-custom" through its dynamic table.
+    _ = try client.submitRequest(testing.allocator, &custom, true);
+    try transfer(&client, &server);
+    var decoded = false;
+    while (try server.nextEvent(testing.allocator)) |event| switch (event) {
+        .request => |request| for (request.head.headers.items) |field| {
+            if (mem.eql(u8, field.name, "x-custom")) {
+                decoded = mem.eql(u8, field.value, "abcdefgh");
+            }
+        },
+        .connection_error => return error.TestUnexpectedResult,
+        else => {},
+    };
+    try testing.expect(decoded);
 }

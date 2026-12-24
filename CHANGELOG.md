@@ -152,6 +152,11 @@ All notable changes to http are recorded here. The format follows
   ends, including a stream kept open for a held field section.
 - The HTTP/2 output queue reuses the chunks it reserved; a long-lived connection
   kept 4 KiB or more for every DATA frame over 4 KiB it sent.
+- A server session refuses streams opened after its GOAWAY with REFUSED_STREAM
+  (RFC 9113 §6.8).
+- A stream refused at the stream limit has its header block decoded; skipping it
+  desynced the HPACK table, and later requests on the connection failed with
+  COMPRESSION_ERROR.
 
 ## [0.8.2] - 2026-11-23
 
