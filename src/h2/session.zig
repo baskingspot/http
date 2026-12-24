@@ -127,6 +127,11 @@ pub const Options = struct {
     max_send_header_block: u32 = 16 * 1024,
     /// A cap on queued output. Control frames may exceed it.
     max_out_bytes: u32 = 256 * 1024,
+    /// Streams the peer may reset before we finish them, beyond those it
+    /// earns back: each of its streams that completes earns one, up to this
+    /// cap. One more reset ends the connection with GOAWAY ENHANCE_YOUR_CALM,
+    /// which bounds Rapid Reset (CVE-2023-44487). Zero disables the budget.
+    reset_budget: u32 = 256,
 };
 
 pub const Error = error{
@@ -357,6 +362,8 @@ pub const Session = struct {
     removed_streams: usize,
     active_local: u32,
     active_remote: u32,
+    /// What is left of `Options.reset_budget`.
+    resets_left: u32,
     closed: [closed_capacity]Closed,
     closed_len: usize,
     closed_pos: usize,
@@ -436,6 +443,7 @@ pub const Session = struct {
             .removed_streams = 0,
             .active_local = 0,
             .active_remote = 0,
+            .resets_left = options.reset_budget,
             .closed = undefined,
             .closed_len = 0,
             .closed_pos = 0,
@@ -752,7 +760,13 @@ pub const Session = struct {
         if (header.stream_id == 0) return self.connectionError(allocator, .protocol_error);
         if (self.closedReason(header.stream_id) != null) return null;
         if (self.streams.contains(header.stream_id)) {
-            _ = self.removeStream(header.stream_id, true);
+            const removed = self.removeStream(header.stream_id, true).?;
+            if (removed.initiator == .remote and self.options.reset_budget > 0) {
+                if (self.resets_left == 0) {
+                    return self.connectionError(allocator, .enhance_your_calm);
+                }
+                self.resets_left -= 1;
+            }
         } else if (!self.isClosedStream(header.stream_id)) {
             return self.connectionError(allocator, .protocol_error);
         }
@@ -1561,7 +1575,10 @@ pub const Session = struct {
         self.rememberClosed(id, reset);
         switch (kv.value.initiator) {
             .local => self.active_local -= 1,
-            .remote => self.active_remote -= 1,
+            .remote => {
+                self.active_remote -= 1;
+                if (!reset and self.resets_left < self.options.reset_budget) self.resets_left += 1;
+            },
         }
         return kv.value;
     }
@@ -3070,6 +3087,60 @@ test "a stream the peer opens after our GOAWAY is refused (RFC 9113 §6.8)" {
         else => {},
     };
     try testing.expect(saw_end);
+}
+
+/// Open a stream from `client` and reset it before `server` answers.
+fn openAndReset(client: *Session, server: *Session) !?Event {
+    const id = try client.submitRequest(testing.allocator, &request_fields, false);
+    try transfer(client, server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+    try client.submitReset(testing.allocator, id, .cancel);
+    try transfer(client, server);
+    return server.nextEvent(testing.allocator);
+}
+
+test "peer resets past the reset budget end the connection with ENHANCE_YOUR_CALM" {
+    // CVE-2023-44487 (Rapid Reset): opening and cancelling streams in a loop
+    // costs the server work the stream limit does not bound.
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server, .reset_budget = 2 });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    for (0..2) |_| {
+        const event = (try openAndReset(&client, &server)).?;
+        try testing.expectEqual(.reset, std.meta.activeTag(event));
+    }
+
+    // A stream that completes earns one reset back.
+    const id = try client.submitRequest(testing.allocator, &request_fields, true);
+    try transfer(&client, &server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+    try server.submitResponse(testing.allocator, id, .{ .status = .ok }, true);
+    try transfer(&server, &client);
+    while (try client.nextEvent(testing.allocator)) |_| {}
+
+    const earned = (try openAndReset(&client, &server)).?;
+    try testing.expectEqual(.reset, std.meta.activeTag(earned));
+
+    const over = (try openAndReset(&client, &server)).?;
+    try testing.expectEqual(.connection_error, std.meta.activeTag(over));
+    try testing.expectEqual(frame.ErrorCode.enhance_your_calm, over.connection_error.code);
+    try testing.expect(server.isClosed());
+}
+
+test "a zero reset budget never ends the connection" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server, .reset_budget = 0 });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    for (0..300) |_| {
+        const event = (try openAndReset(&client, &server)).?;
+        try testing.expectEqual(.reset, std.meta.activeTag(event));
+    }
 }
 
 test "a stream refused at the stream limit still decodes its header block (RFC 9113 §4.3)" {

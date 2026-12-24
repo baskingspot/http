@@ -76,6 +76,9 @@ All notable changes to http are recorded here. The format follows
   consumer now compiles and fetches tls, including h1-only ones, and links libc
   through `tls_std`, so an h1 program that was fully static no longer is. Both
   are permanent costs of the fold.
+- `h2.session.Options.reset_budget` (default 256, zero disables): peer resets
+  past it, net of completed streams, end the connection with GOAWAY
+  ENHANCE_YOUR_CALM (CVE-2023-44487).
 
 ### Changed
 
