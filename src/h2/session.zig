@@ -213,25 +213,18 @@ const OutQueue = struct {
     /// Make room for `n` bytes. Allocations are linked but no bytes are
     /// written, so a failure leaves only harmless empty chunks.
     fn ensure(self: *OutQueue, allocator: Allocator, n: usize) !void {
-        if (n == 0) return;
-        if (self.tail) |tail| {
-            const free = out_chunk_size - tail.len;
+        // Every chunk from the write cursor on is free space. Counting only the
+        // tail would reserve again what an earlier call reserved, and those
+        // chunks would pile up until the connection closes.
+        var free: usize = 0;
+        var node = self.write_chunk orelse self.head;
+        var offset = self.write_offset;
+        while (node) |chunk| : (node = chunk.next) {
+            free += out_chunk_size - offset;
             if (free >= n) return;
-            var need = n - free;
-            var last = tail;
-            while (need > 0) {
-                const chunk = try self.pool.create(allocator);
-                chunk.* = .{};
-                last.next = chunk;
-                self.tail = chunk;
-                last = chunk;
-                need -|= out_chunk_size;
-            }
-            return;
+            offset = 0;
         }
-
-        var need = n;
-        while (need > 0) {
+        while (free < n) : (free += out_chunk_size) {
             const chunk = try self.pool.create(allocator);
             chunk.* = .{};
             if (self.tail) |tail| {
@@ -240,7 +233,6 @@ const OutQueue = struct {
                 self.head = chunk;
             }
             self.tail = chunk;
-            need -|= out_chunk_size;
         }
     }
 
@@ -1981,6 +1973,26 @@ test "a WouldBlock response leaves the encoder and stream untouched" {
         }
     }
     return error.TestUnexpectedResult;
+}
+
+test "a long-lived output queue reuses the chunks it reserved" {
+    var queue: OutQueue = .{};
+    defer queue.deinit(testing.allocator);
+    const body: [3 * out_chunk_size]u8 = @splat('x');
+    var out: [body.len]u8 = undefined;
+
+    for (0..100) |_| {
+        // `submitData` reserves, and then `appendFrame` reserves again.
+        try queue.ensure(testing.allocator, body.len);
+        try queue.append(testing.allocator, &body);
+        try testing.expectEqual(body.len, queue.send(&out));
+        try testing.expectEqualSlices(u8, &body, &out);
+    }
+
+    var chunks: usize = 0;
+    var node = queue.head;
+    while (node) |chunk| : (node = chunk.next) chunks += 1;
+    try testing.expect(chunks <= 1);
 }
 
 test "the output queue reserves capacity without skipping the write cursor" {

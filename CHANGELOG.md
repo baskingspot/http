@@ -150,6 +150,8 @@ All notable changes to http are recorded here. The format follows
   `H3_FRAME_ERROR`, not a stream that waits for bytes that will never come.
 - Both engines close every stream handle they still hold when a connection
   ends, including a stream kept open for a held field section.
+- The HTTP/2 output queue reuses the chunks it reserved; a long-lived connection
+  kept 4 KiB or more for every DATA frame over 4 KiB it sent.
 
 ## [0.8.2] - 2026-11-23
 
