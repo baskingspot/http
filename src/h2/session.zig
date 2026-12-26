@@ -127,6 +127,11 @@ pub const Options = struct {
     max_send_header_block: u32 = 16 * 1024,
     /// A cap on queued output. Control frames may exceed it.
     max_out_bytes: u32 = 256 * 1024,
+    /// Streams the peer may reset before we finish them, beyond those it
+    /// earns back: each of its streams that completes earns one, up to this
+    /// cap. One more reset ends the connection with GOAWAY ENHANCE_YOUR_CALM,
+    /// which bounds Rapid Reset (CVE-2023-44487). Zero disables the budget.
+    reset_budget: u32 = 256,
 };
 
 pub const Error = error{
@@ -213,25 +218,18 @@ const OutQueue = struct {
     /// Make room for `n` bytes. Allocations are linked but no bytes are
     /// written, so a failure leaves only harmless empty chunks.
     fn ensure(self: *OutQueue, allocator: Allocator, n: usize) !void {
-        if (n == 0) return;
-        if (self.tail) |tail| {
-            const free = out_chunk_size - tail.len;
+        // Every chunk from the write cursor on is free space. Counting only the
+        // tail would reserve again what an earlier call reserved, and those
+        // chunks would pile up until the connection closes.
+        var free: usize = 0;
+        var node = self.write_chunk orelse self.head;
+        var offset = self.write_offset;
+        while (node) |chunk| : (node = chunk.next) {
+            free += out_chunk_size - offset;
             if (free >= n) return;
-            var need = n - free;
-            var last = tail;
-            while (need > 0) {
-                const chunk = try self.pool.create(allocator);
-                chunk.* = .{};
-                last.next = chunk;
-                self.tail = chunk;
-                last = chunk;
-                need -|= out_chunk_size;
-            }
-            return;
+            offset = 0;
         }
-
-        var need = n;
-        while (need > 0) {
+        while (free < n) : (free += out_chunk_size) {
             const chunk = try self.pool.create(allocator);
             chunk.* = .{};
             if (self.tail) |tail| {
@@ -240,7 +238,6 @@ const OutQueue = struct {
                 self.head = chunk;
             }
             self.tail = chunk;
-            need -|= out_chunk_size;
         }
     }
 
@@ -365,6 +362,8 @@ pub const Session = struct {
     removed_streams: usize,
     active_local: u32,
     active_remote: u32,
+    /// What is left of `Options.reset_budget`.
+    resets_left: u32,
     closed: [closed_capacity]Closed,
     closed_len: usize,
     closed_pos: usize,
@@ -444,6 +443,7 @@ pub const Session = struct {
             .removed_streams = 0,
             .active_local = 0,
             .active_remote = 0,
+            .resets_left = options.reset_budget,
             .closed = undefined,
             .closed_len = 0,
             .closed_pos = 0,
@@ -760,7 +760,13 @@ pub const Session = struct {
         if (header.stream_id == 0) return self.connectionError(allocator, .protocol_error);
         if (self.closedReason(header.stream_id) != null) return null;
         if (self.streams.contains(header.stream_id)) {
-            _ = self.removeStream(header.stream_id, true);
+            const removed = self.removeStream(header.stream_id, true).?;
+            if (removed.initiator == .remote and self.options.reset_budget > 0) {
+                if (self.resets_left == 0) {
+                    return self.connectionError(allocator, .enhance_your_calm);
+                }
+                self.resets_left -= 1;
+            }
         } else if (!self.isClosedStream(header.stream_id)) {
             return self.connectionError(allocator, .protocol_error);
         }
@@ -888,15 +894,19 @@ pub const Session = struct {
             self.ids.acceptRemote(id) catch {
                 return self.connectionError(allocator, .protocol_error);
             };
+            if (self.goaway_sent) {
+                // Above our GOAWAY's last stream ID (RFC 9113 §6.8). REFUSED_STREAM
+                // tells the peer nothing ran, so it can retry on a new connection.
+                self.rememberClosed(id, true);
+                return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
+            }
             const stream_limit = self.local.max_concurrent_streams orelse self.options.max_streams;
             if (self.active_remote >= stream_limit or
                 self.streams.count() >= self.options.max_streams)
             {
-                try self.appendFrame(allocator, .rst_stream, 0, id, &.{
-                    0, 0, 0, @intCast(@backingInt(frame.ErrorCode.refused_stream)),
-                });
+                // The block still updates the HPACK table (RFC 9113 §4.3).
                 self.rememberClosed(id, true);
-                return null;
+                return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
             }
             try self.streams.put(allocator, id, .{
                 .state = .idle,
@@ -1565,7 +1575,10 @@ pub const Session = struct {
         self.rememberClosed(id, reset);
         switch (kv.value.initiator) {
             .local => self.active_local -= 1,
-            .remote => self.active_remote -= 1,
+            .remote => {
+                self.active_remote -= 1;
+                if (!reset and self.resets_left < self.options.reset_budget) self.resets_left += 1;
+            },
         }
         return kv.value;
     }
@@ -1981,6 +1994,26 @@ test "a WouldBlock response leaves the encoder and stream untouched" {
         }
     }
     return error.TestUnexpectedResult;
+}
+
+test "a long-lived output queue reuses the chunks it reserved" {
+    var queue: OutQueue = .{};
+    defer queue.deinit(testing.allocator);
+    const body: [3 * out_chunk_size]u8 = @splat('x');
+    var out: [body.len]u8 = undefined;
+
+    for (0..100) |_| {
+        // `submitData` reserves, and then `appendFrame` reserves again.
+        try queue.ensure(testing.allocator, body.len);
+        try queue.append(testing.allocator, &body);
+        try testing.expectEqual(body.len, queue.send(&out));
+        try testing.expectEqualSlices(u8, &body, &out);
+    }
+
+    var chunks: usize = 0;
+    var node = queue.head;
+    while (node) |chunk| : (node = chunk.next) chunks += 1;
+    try testing.expect(chunks <= 1);
 }
 
 test "the output queue reserves capacity without skipping the write cursor" {
@@ -3017,4 +3050,135 @@ test "sendFrame drains one contiguous request header run" {
     }
     try testing.expect(saw_end_headers);
     try testing.expectEqual(run.end - run.start, sent);
+}
+
+test "a stream the peer opens after our GOAWAY is refused (RFC 9113 §6.8)" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    const first = try client.submitRequest(testing.allocator, &request_fields, false);
+    try transfer(&client, &server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+
+    // The client has not read the GOAWAY yet, so it still opens a stream.
+    try server.submitGoaway(testing.allocator, .no_error);
+    var out: [32]u8 = undefined;
+    const goaway = try takeFrame(&server, &out);
+    const goaway_body = try frame.body(goaway.header, goaway.payload);
+    try testing.expectEqual(first, goaway_body.goaway.last_stream_id);
+
+    const late = try client.submitRequest(testing.allocator, &request_fields, true);
+    try transfer(&client, &server);
+    try testing.expect((try server.nextEvent(testing.allocator)) == null);
+    const refused = try takeFrame(&server, &out);
+    const refused_body = try frame.body(refused.header, refused.payload);
+    try testing.expectEqual(late, refused.header.stream_id);
+    try testing.expectEqual(frame.ErrorCode.refused_stream, refused_body.rst_stream.error_code);
+
+    // The stream below the GOAWAY still completes.
+    _ = try client.submitData(testing.allocator, first, "x", true);
+    try transfer(&client, &server);
+    var saw_end = false;
+    while (try server.nextEvent(testing.allocator)) |event| switch (event) {
+        .data => |data| saw_end = data.end_stream,
+        else => {},
+    };
+    try testing.expect(saw_end);
+}
+
+/// Open a stream from `client` and reset it before `server` answers.
+fn openAndReset(client: *Session, server: *Session) !?Event {
+    const id = try client.submitRequest(testing.allocator, &request_fields, false);
+    try transfer(client, server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+    try client.submitReset(testing.allocator, id, .cancel);
+    try transfer(client, server);
+    return server.nextEvent(testing.allocator);
+}
+
+test "peer resets past the reset budget end the connection with ENHANCE_YOUR_CALM" {
+    // CVE-2023-44487 (Rapid Reset): opening and cancelling streams in a loop
+    // costs the server work the stream limit does not bound.
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server, .reset_budget = 2 });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    for (0..2) |_| {
+        const event = (try openAndReset(&client, &server)).?;
+        try testing.expectEqual(.reset, std.meta.activeTag(event));
+    }
+
+    // A stream that completes earns one reset back.
+    const id = try client.submitRequest(testing.allocator, &request_fields, true);
+    try transfer(&client, &server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+    try server.submitResponse(testing.allocator, id, .{ .status = .ok }, true);
+    try transfer(&server, &client);
+    while (try client.nextEvent(testing.allocator)) |_| {}
+
+    const earned = (try openAndReset(&client, &server)).?;
+    try testing.expectEqual(.reset, std.meta.activeTag(earned));
+
+    const over = (try openAndReset(&client, &server)).?;
+    try testing.expectEqual(.connection_error, std.meta.activeTag(over));
+    try testing.expectEqual(frame.ErrorCode.enhance_your_calm, over.connection_error.code);
+    try testing.expect(server.isClosed());
+}
+
+test "a zero reset budget never ends the connection" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server, .reset_budget = 0 });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    for (0..300) |_| {
+        const event = (try openAndReset(&client, &server)).?;
+        try testing.expectEqual(.reset, std.meta.activeTag(event));
+    }
+}
+
+test "a stream refused at the stream limit still decodes its header block (RFC 9113 §4.3)" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server, .max_streams = 1 });
+    defer server.deinit(testing.allocator);
+
+    const custom = request_fields ++ [_]Header{.{ .name = "x-custom", .value = "abcdefgh" }};
+    // Both leave before the client learns the limit, as at connection start.
+    const first = try client.submitRequest(testing.allocator, &request_fields, false);
+    _ = try client.submitRequest(testing.allocator, &custom, true);
+    try transfer(&client, &server);
+    while (try server.nextEvent(testing.allocator)) |_| {}
+    try transfer(&server, &client);
+    while (try client.nextEvent(testing.allocator)) |_| {}
+    try transfer(&client, &server);
+    while (try server.nextEvent(testing.allocator)) |_| {}
+
+    _ = try client.submitData(testing.allocator, first, "", true);
+    try transfer(&client, &server);
+    while (try server.nextEvent(testing.allocator)) |_| {}
+    try server.submitResponse(testing.allocator, first, .{ .status = .ok }, true);
+    try transfer(&server, &client);
+    while (try client.nextEvent(testing.allocator)) |_| {}
+
+    // The client's encoder now refers to "x-custom" through its dynamic table.
+    _ = try client.submitRequest(testing.allocator, &custom, true);
+    try transfer(&client, &server);
+    var decoded = false;
+    while (try server.nextEvent(testing.allocator)) |event| switch (event) {
+        .request => |request| for (request.head.headers.items) |field| {
+            if (mem.eql(u8, field.name, "x-custom")) {
+                decoded = mem.eql(u8, field.value, "abcdefgh");
+            }
+        },
+        .connection_error => return error.TestUnexpectedResult,
+        else => {},
+    };
+    try testing.expect(decoded);
 }

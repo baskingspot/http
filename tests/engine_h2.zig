@@ -213,6 +213,7 @@ const Server = struct {
     io: Io,
     listener: *Io.net.Server,
     handler: Handler,
+    tune: Tune = .{},
     result: ?anyerror = null,
 
     fn run(self: *Server) void {
@@ -230,10 +231,24 @@ const Server = struct {
             .write_buffer = &write_buffer,
             .max_streams = 4,
             .common = .{ .body_bytes = 1024 },
+            .drain_fd = self.tune.drain_fd,
+            .drain_timeout = self.tune.drain_timeout,
+            .idle_timeout = self.tune.idle_timeout,
+            .total_timeout = self.tune.total_timeout,
+            .body_timeout = self.tune.body_timeout,
         }) catch |err| {
             self.result = err;
         };
     }
+};
+
+/// The connection lifetime settings a test changes.
+const Tune = struct {
+    drain_fd: @FieldType(engine.Config, "drain_fd") = .none,
+    drain_timeout: Io.Duration = .fromSeconds(5),
+    idle_timeout: Io.Duration = .zero,
+    total_timeout: Io.Duration = .zero,
+    body_timeout: Io.Duration = .zero,
 };
 
 const Harness = struct {
@@ -249,6 +264,10 @@ const Harness = struct {
     }
 
     fn initWith(self: *Harness, app: TestApp) !void {
+        try self.initTuned(app, .{});
+    }
+
+    fn initTuned(self: *Harness, app: TestApp, tune: Tune) !void {
         self.io = testing.io;
         self.app = app;
         const address: Io.net.IpAddress = try .parseLiteral("127.0.0.1:0");
@@ -262,6 +281,7 @@ const Harness = struct {
             .io = self.io,
             .listener = &self.listener,
             .handler = self.app.handler(),
+            .tune = tune,
         };
         self.thread = try .spawn(.{}, Server.run, .{&self.server});
     }
@@ -1001,4 +1021,266 @@ test "the nginx2root window sequence ends in a flow-control GOAWAY" {
         @as(u32, @backingInt(http.h2.frame.ErrorCode.flow_control_error)),
         std.mem.readInt(u32, payload[4..][0..4], .big),
     );
+}
+
+/// A client session over a socket, for the connection lifetime tests. It must
+/// not move after `open`: the writer points into it.
+const TestClient = struct {
+    io: Io,
+    stream: Io.net.Stream,
+    reader: Io.net.Stream.Reader,
+    writer: Io.net.Stream.Writer,
+    write_buffer: [4096]u8,
+    session: http.h2.Session,
+
+    fn open(self: *TestClient, harness: *Harness) !void {
+        self.io = harness.io;
+        self.stream = try harness.connect();
+        errdefer self.stream.close(self.io);
+        self.reader = self.stream.reader(self.io, &.{});
+        self.writer = self.stream.writer(self.io, &self.write_buffer);
+        self.session = try .init(testing.allocator, .{ .role = .client, .max_streams = 4 });
+        errdefer self.session.deinit(testing.allocator);
+        try flush(&self.session, &self.writer.interface);
+        try handshake(&self.session, &self.reader.interface, &self.writer.interface);
+    }
+
+    fn close(self: *TestClient) void {
+        self.session.deinit(testing.allocator);
+        self.stream.close(self.io);
+    }
+
+    fn send(self: *TestClient) !void {
+        try flush(&self.session, &self.writer.interface);
+    }
+
+    /// The next event other than SETTINGS and window updates, or null once
+    /// the server has closed the connection.
+    fn next(self: *TestClient) !?http.h2.session.Event {
+        while (true) {
+            const result = nextEvent(&self.session, &self.reader.interface);
+            const event = result catch |err| switch (err) {
+                // A close with our bytes unread arrives as a reset.
+                error.ReadFailed => return null,
+                else => return err,
+            };
+            switch (event orelse return null) {
+                .settings => try self.send(),
+                .window_update, .ping_ack => {},
+                else => |other| return other,
+            }
+        }
+    }
+
+    /// Wait until the server has read everything sent so far: it answers
+    /// frames in order, so its PING ack comes after them.
+    fn sync(self: *TestClient) !void {
+        try self.session.submitPing(testing.allocator, "syncsync");
+        try self.send();
+        while (true) {
+            const event = try nextEvent(&self.session, &self.reader.interface) orelse
+                return error.EndOfStream;
+            switch (event) {
+                .ping_ack => return,
+                .settings => try self.send(),
+                .window_update => {},
+                else => return error.TestUnexpectedResult,
+            }
+        }
+    }
+
+    fn expectGoaway(self: *TestClient, last_stream_id: u31) !void {
+        const event = try self.next() orelse return error.EndOfStream;
+        try testing.expectEqual(.goaway, std.meta.activeTag(event));
+        try testing.expectEqual(last_stream_id, event.goaway.last_stream_id);
+        try testing.expectEqual(http.h2.frame.ErrorCode.no_error, event.goaway.code);
+    }
+
+    fn expectClosed(self: *TestClient) !void {
+        if (try self.next()) |event| {
+            std.debug.print("unexpected event before close: {s}\n", .{@tagName(event)});
+            return error.TestUnexpectedResult;
+        }
+    }
+};
+
+const post_fields = [_]http.Header{
+    .{ .name = ":method", .value = "POST" },
+    .{ .name = ":scheme", .value = "http" },
+    .{ .name = ":authority", .value = "example.com" },
+    .{ .name = ":path", .value = "/" },
+};
+
+test "a drain sends GOAWAY and closes an idle connection (RFC 9113 §6.8)" {
+    var drain: engine.Drain = try .init();
+    defer drain.deinit();
+    var harness: Harness = undefined;
+    try harness.initTuned(.{}, .{ .drain_fd = .init(drain.read_fd) });
+    defer harness.deinit();
+
+    var client: TestClient = undefined;
+    try client.open(&harness);
+    defer client.close();
+
+    drain.wake();
+    try client.expectGoaway(0);
+    try client.expectClosed();
+}
+
+test "a drain finishes the stream in flight, then closes (RFC 9113 §6.8)" {
+    var drain: engine.Drain = try .init();
+    defer drain.deinit();
+    var harness: Harness = undefined;
+    try harness.initTuned(.{}, .{ .drain_fd = .init(drain.read_fd) });
+    defer harness.deinit();
+
+    var client: TestClient = undefined;
+    try client.open(&harness);
+    defer client.close();
+
+    const id = try client.session.submitRequest(testing.allocator, &post_fields, false);
+    try client.sync();
+    drain.wake();
+    try client.expectGoaway(id);
+
+    _ = try client.session.submitData(testing.allocator, id, "body", true);
+    try client.send();
+    var data_seen = false;
+    while (!data_seen) {
+        const event = try client.next() orelse return error.EndOfStream;
+        switch (event) {
+            .response => |response| {
+                try testing.expectEqual(@as(u16, 200), response.head.status.code());
+            },
+            .data => |data| {
+                try testing.expectEqualStrings("hello", data.bytes);
+                data_seen = data.end_stream;
+            },
+            else => return error.TestUnexpectedResult,
+        }
+    }
+    try client.expectClosed();
+    try testing.expectEqual(@as(usize, 1), harness.app.seen);
+}
+
+test "a drain closes at drain_timeout with a stream still open (RFC 9113 §6.8)" {
+    var drain: engine.Drain = try .init();
+    defer drain.deinit();
+    var harness: Harness = undefined;
+    try harness.initTuned(.{}, .{
+        .drain_fd = .init(drain.read_fd),
+        .drain_timeout = .fromMilliseconds(50),
+    });
+    defer harness.deinit();
+
+    var client: TestClient = undefined;
+    try client.open(&harness);
+    defer client.close();
+
+    const id = try client.session.submitRequest(testing.allocator, &post_fields, false);
+    try client.sync();
+    drain.wake();
+    try client.expectGoaway(id);
+    try client.expectClosed();
+    try testing.expectEqual(@as(usize, 0), harness.app.seen);
+}
+
+test "idle_timeout sends GOAWAY and closes a connection with no stream" {
+    var harness: Harness = undefined;
+    try harness.initTuned(.{}, .{ .idle_timeout = .fromMilliseconds(50) });
+    defer harness.deinit();
+
+    var client: TestClient = undefined;
+    try client.open(&harness);
+    defer client.close();
+
+    try client.expectGoaway(0);
+    try client.expectClosed();
+}
+
+test "an open stream holds off idle_timeout" {
+    var harness: Harness = undefined;
+    try harness.initTuned(.{}, .{ .idle_timeout = .fromMilliseconds(50) });
+    defer harness.deinit();
+
+    var client: TestClient = undefined;
+    try client.open(&harness);
+    defer client.close();
+
+    const id = try client.session.submitRequest(testing.allocator, &post_fields, false);
+    try client.send();
+    try harness.io.sleep(.fromMilliseconds(150), .awake);
+    _ = try client.session.submitData(testing.allocator, id, "body", true);
+    try client.send();
+
+    var data_seen = false;
+    while (!data_seen) {
+        const event = try client.next() orelse return error.EndOfStream;
+        switch (event) {
+            .response => {},
+            .data => |data| data_seen = data.end_stream,
+            else => return error.TestUnexpectedResult,
+        }
+    }
+    // Idle again once the stream is done.
+    try client.expectGoaway(id);
+    try client.expectClosed();
+}
+
+test "total_timeout drains the connection" {
+    var harness: Harness = undefined;
+    try harness.initTuned(.{}, .{ .total_timeout = .fromMilliseconds(50) });
+    defer harness.deinit();
+
+    var client: TestClient = undefined;
+    try client.open(&harness);
+    defer client.close();
+
+    try client.expectGoaway(0);
+    try client.expectClosed();
+}
+
+test "body_timeout closes a connection whose request body stalls" {
+    var harness: Harness = undefined;
+    try harness.initTuned(.{}, .{ .body_timeout = .fromMilliseconds(50) });
+    defer harness.deinit();
+
+    var client: TestClient = undefined;
+    try client.open(&harness);
+    defer client.close();
+
+    _ = try client.session.submitRequest(testing.allocator, &post_fields, false);
+    try client.send();
+    try client.expectClosed();
+    try testing.expectEqual(@as(usize, 0), harness.app.seen);
+}
+
+test "requests that each finish within one read hold off idle_timeout" {
+    var harness: Harness = undefined;
+    try harness.initTuned(.{}, .{ .idle_timeout = .fromMilliseconds(100) });
+    defer harness.deinit();
+
+    var client: TestClient = undefined;
+    try client.open(&harness);
+    defer client.close();
+
+    // Ten requests 30 ms apart span three idle timeouts, but the connection is
+    // never idle that long.
+    var last: u31 = 0;
+    for (0..10) |_| {
+        last = try client.session.submitRequest(testing.allocator, &post_fields, true);
+        try client.send();
+        var done = false;
+        while (!done) {
+            const event = try client.next() orelse return error.EndOfStream;
+            switch (event) {
+                .response => {},
+                .data => |data| done = data.end_stream,
+                else => return error.TestUnexpectedResult,
+            }
+        }
+        try harness.io.sleep(.fromMilliseconds(30), .awake);
+    }
+    try client.expectGoaway(last);
+    try client.expectClosed();
 }
