@@ -5,6 +5,8 @@ All notable changes to http are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-27
+
 ### Added
 
 - The HTTP/3 server opens the QPACK encoder stream and passes its id to the

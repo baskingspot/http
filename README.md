@@ -65,7 +65,7 @@ Not implemented:
 ## Install
 
 ```sh
-zig fetch --save https://baskingspot.dev/http/v0.8.2.tar.gz
+zig fetch --save https://baskingspot.dev/http/v0.9.0.tar.gz
 ```
 
 Add the module in `build.zig`:
