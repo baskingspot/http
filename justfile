@@ -36,10 +36,7 @@ fixture-qpack:
 fuzz LIMIT="10M" TIMEOUT="10m":
     just fuzz-run "{{ LIMIT }}" "{{ TIMEOUT }}"
 
-# Zig 0.17.1 exits 0 when a fuzz target *returns an error*: only a panic fails
-# the step. Every invariant in these targets is an `expect`, so a campaign that
-# finds a real violation would print one line and look green. The wrapper reads
-# the output as well as the status. Same shape as testingx's `fuzz-run`.
+[doc("Run fuzz with an iteration budget and timeout, and fail when the output reports a violation while zig build exits 0. Same shape as testingx's fuzz-run")]
 [group("test")]
 fuzz-run LIMIT TIMEOUT:
     #!/usr/bin/env bash
@@ -202,13 +199,13 @@ h3spec-build:
 
 [doc("Run h3spec against the HTTP/3 example on 127.0.0.1:8443 (start `just example-h3` first). Pass a case description to run one case, e.g. `just h3spec \"a control stream is closed\"`; extra args go to h3spec. Build it once with `just h3spec-build`; it is not in the dev shell")]
 [group("test")]
-h3spec match="" *ARGS:
+h3spec MATCH="" *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
     export PATH="{{ justfile_directory() }}/.zig-cache/h3spec/bin:$PATH"
     args=(-n 127.0.0.1 8443 {{ ARGS }})
-    if [ -n "{{ match }}" ]; then
-        args+=(-m "{{ match }}")
+    if [ -n "{{ MATCH }}" ]; then
+        args+=(-m "{{ MATCH }}")
     fi
     h3spec "${args[@]}"
 
