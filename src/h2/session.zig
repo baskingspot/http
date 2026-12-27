@@ -885,11 +885,10 @@ pub const Session = struct {
             if (self.active_remote >= stream_limit or
                 self.streams.count() >= self.options.max_streams)
             {
-                try self.appendFrame(allocator, .rst_stream, 0, id, &.{
-                    0, 0, 0, @intCast(@backingInt(frame.ErrorCode.refused_stream)),
-                });
+                // A discarded field block still updates the connection's HPACK
+                // state, so decompress it before refusing the stream (RFC 9113 §4.3).
                 self.rememberClosed(id, true);
-                return null;
+                return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
             }
             try self.streams.put(allocator, id, .{
                 .state = .idle,
@@ -3038,4 +3037,42 @@ test "DATA reservations leave no unused output chunks" {
     var node = server.out.head;
     while (node) |chunk| : (node = chunk.next) chunks += 1;
     try testing.expectEqual((9 + body.len + out_chunk_size - 1) / out_chunk_size, chunks);
+}
+
+test "a stream refused at the limit still decompresses its field block (RFC 9113 §4.3)" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{
+        .role = .server,
+        .max_streams = 1,
+    });
+    defer server.deinit(testing.allocator);
+
+    const custom = request_fields ++ [_]Header{.{ .name = "x-custom", .value = "abcdefgh" }};
+    // Send both before the client learns the server's one-stream limit.
+    const first = try client.submitRequest(testing.allocator, &request_fields, true);
+    _ = try client.submitRequest(testing.allocator, &custom, true);
+    try transfer(&client, &server);
+    while (try server.nextEvent(testing.allocator)) |event| switch (event) {
+        .connection_error => return error.TestUnexpectedResult,
+        else => {},
+    };
+
+    try server.submitResponse(testing.allocator, first, .{ .status = .ok }, true);
+    try transfer(&server, &client);
+    while (try client.nextEvent(testing.allocator)) |_| {}
+    try transfer(&client, &server);
+    while (try server.nextEvent(testing.allocator)) |_| {}
+
+    // The refused block inserted x-custom. This block references that entry.
+    _ = try client.submitRequest(testing.allocator, &custom, true);
+    try transfer(&client, &server);
+    const event = (try server.nextEvent(testing.allocator)).?;
+    switch (event) {
+        .request => |request| try testing.expectEqualStrings(
+            "abcdefgh",
+            request.head.headers.get("x-custom").?,
+        ),
+        else => return error.TestUnexpectedResult,
+    }
 }

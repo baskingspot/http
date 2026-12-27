@@ -152,6 +152,9 @@ All notable changes to http are recorded here. The format follows
   ends, including a stream kept open for a held field section.
 - `h2.Session.submitData` no longer retains unused 4 KiB output chunks for
   each DATA frame over 4 KiB; reservations reuse space from the write cursor.
+- `h2.Session` decompresses and discards the field block on a stream refused
+  at the stream limit, keeping HPACK synchronized for later requests (RFC 9113
+  §4.3).
 
 ## [0.8.2] - 2026-11-23
 
