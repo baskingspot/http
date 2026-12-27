@@ -150,6 +150,8 @@ All notable changes to http are recorded here. The format follows
   `H3_FRAME_ERROR`, not a stream that waits for bytes that will never come.
 - Both engines close every stream handle they still hold when a connection
   ends, including a stream kept open for a held field section.
+- `h2.Session.submitData` no longer retains unused 4 KiB output chunks for
+  each DATA frame over 4 KiB; reservations reuse space from the write cursor.
 
 ## [0.8.2] - 2026-11-23
 

@@ -213,24 +213,17 @@ const OutQueue = struct {
     /// Make room for `n` bytes. Allocations are linked but no bytes are
     /// written, so a failure leaves only harmless empty chunks.
     fn ensure(self: *OutQueue, allocator: Allocator, n: usize) !void {
-        if (n == 0) return;
-        if (self.tail) |tail| {
-            const free = out_chunk_size - tail.len;
-            if (free >= n) return;
-            var need = n - free;
-            var last = tail;
-            while (need > 0) {
-                const chunk = try self.pool.create(allocator);
-                chunk.* = .{};
-                last.next = chunk;
-                self.tail = chunk;
-                last = chunk;
-                need -|= out_chunk_size;
-            }
-            return;
+        var need = n;
+        var node = self.write_chunk orelse self.head;
+        var offset: usize = if (self.write_chunk == null) 0 else self.write_offset;
+        // A caller can reserve before it appends. Count every chunk already
+        // linked after the write cursor, or the append reserves the frame again.
+        while (node) |chunk| : (node = chunk.next) {
+            need -|= out_chunk_size - offset;
+            if (need == 0) return;
+            offset = 0;
         }
 
-        var need = n;
         while (need > 0) {
             const chunk = try self.pool.create(allocator);
             chunk.* = .{};
@@ -3017,4 +3010,32 @@ test "sendFrame drains one contiguous request header run" {
     }
     try testing.expect(saw_end_headers);
     try testing.expectEqual(run.end - run.start, sent);
+}
+
+test "DATA reservations leave no unused output chunks" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    const id = try client.submitRequest(testing.allocator, &request_fields, false);
+    try transfer(&client, &server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+    try server.submitResponse(testing.allocator, id, .{ .status = .ok }, false);
+    try transfer(&server, &client);
+    _ = (try client.nextEvent(testing.allocator)).?;
+
+    const body: [2 * out_chunk_size]u8 = @splat('x');
+    try testing.expectEqual(body.len, try server.submitData(
+        testing.allocator,
+        id,
+        &body,
+        false,
+    ));
+
+    var chunks: usize = 0;
+    var node = server.out.head;
+    while (node) |chunk| : (node = chunk.next) chunks += 1;
+    try testing.expectEqual((9 + body.len + out_chunk_size - 1) / out_chunk_size, chunks);
 }
