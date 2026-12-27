@@ -155,6 +155,9 @@ All notable changes to http are recorded here. The format follows
 - `h2.Session` decompresses and discards the field block on a stream refused
   at the stream limit, keeping HPACK synchronized for later requests (RFC 9113
   §4.3).
+- `h2.Session` refuses a peer stream opened after `submitGoaway` with
+  REFUSED_STREAM instead of dispatching it; existing streams still finish (RFC
+  9113 §6.8, §8.7).
 
 ## [0.8.2] - 2026-11-23
 

@@ -881,6 +881,12 @@ pub const Session = struct {
             self.ids.acceptRemote(id) catch {
                 return self.connectionError(allocator, .protocol_error);
             };
+            if (self.goaway_sent) {
+                // This stream is above our GOAWAY boundary (RFC 9113 §6.8).
+                // REFUSED_STREAM guarantees no processing and permits retry (§8.7).
+                self.rememberClosed(id, true);
+                return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
+            }
             const stream_limit = self.local.max_concurrent_streams orelse self.options.max_streams;
             if (self.active_remote >= stream_limit or
                 self.streams.count() >= self.options.max_streams)
@@ -3073,6 +3079,42 @@ test "a stream refused at the limit still decompresses its field block (RFC 9113
             "abcdefgh",
             request.head.headers.get("x-custom").?,
         ),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "a stream opened after our GOAWAY is REFUSED_STREAM (RFC 9113 §6.8, §8.7)" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    const first = try client.submitRequest(testing.allocator, &request_fields, false);
+    try transfer(&client, &server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+
+    // The client opens the late stream before it receives our GOAWAY.
+    try server.submitGoaway(testing.allocator, .no_error);
+    var out: [32]u8 = undefined;
+    const goaway = try takeFrame(&server, &out);
+    const goaway_body = try frame.body(goaway.header, goaway.payload);
+    try testing.expectEqual(first, goaway_body.goaway.last_stream_id);
+
+    const late = try client.submitRequest(testing.allocator, &request_fields, true);
+    try transfer(&client, &server);
+    try testing.expect((try server.nextEvent(testing.allocator)) == null);
+    const refused = try takeFrame(&server, &out);
+    const refused_body = try frame.body(refused.header, refused.payload);
+    try testing.expectEqual(late, refused.header.stream_id);
+    try testing.expectEqual(frame.ErrorCode.refused_stream, refused_body.rst_stream.error_code);
+
+    // Refusing the late stream does not disturb one below the GOAWAY boundary.
+    _ = try client.submitData(testing.allocator, first, "x", true);
+    try transfer(&client, &server);
+    const event = (try server.nextEvent(testing.allocator)).?;
+    switch (event) {
+        .data => |data| try testing.expect(data.end_stream),
         else => return error.TestUnexpectedResult,
     }
 }
