@@ -167,13 +167,18 @@ const Stream = struct {
     sent_head: bool,
 };
 
+const BlockDisposition = union(enum) {
+    deliver,
+    reset: frame.ErrorCode,
+    drop,
+};
+
 const Pending = struct {
     stream_id: u31,
     kind: EventKind,
     end_stream: bool,
-    /// Set when the head is already rejected: the block is still decoded so
-    /// the HPACK table stays in step, then the stream fails with this code.
-    discard: ?frame.ErrorCode = null,
+    /// The block always reaches the HPACK decoder before this disposition.
+    disposition: BlockDisposition,
 };
 
 const Closed = struct {
@@ -379,7 +384,8 @@ pub const Session = struct {
     settings_received: bool,
     settings_acked: bool,
     goaway_received: bool,
-    goaway_sent: bool,
+    /// The peer stream boundary sent in GOAWAY, if one was sent.
+    goaway_sent: ?u31,
 
     block: header_block.Assembler,
     pending: ?Pending,
@@ -462,7 +468,7 @@ pub const Session = struct {
             .settings_received = false,
             .settings_acked = false,
             .goaway_received = false,
-            .goaway_sent = false,
+            .goaway_sent = null,
             .block = .init(block_buf),
             .pending = null,
             .field_headers = field_headers,
@@ -787,6 +793,15 @@ pub const Session = struct {
         if (id == 0) return self.connectionError(allocator, .protocol_error);
 
         const state = self.streams.getPtr(id) orelse {
+            if (self.isAfterGoaway(id)) {
+                // RFC 9113 §6.8 ignores frames above the boundary. DATA still
+                // returns connection credit after closed-list eviction (§5.1).
+                self.conn_recv.consume(header.length) catch {
+                    return self.connectionError(allocator, .flow_control_error);
+                };
+                try self.grantConnection(allocator, header.length);
+                return null;
+            }
             if (self.closedReason(id) != null) {
                 self.conn_recv.consume(header.length) catch {
                     return self.connectionError(allocator, .flow_control_error);
@@ -857,13 +872,27 @@ pub const Session = struct {
 
         var state = self.streams.getPtr(id);
         if (state == null) {
+            const local_parity: u31 = if (self.options.role == .client) 1 else 0;
+            if (self.isAfterGoaway(id)) {
+                if (id > self.ids.last_remote) {
+                    // Refuse a newly opened stream once. REFUSED_STREAM permits
+                    // a retry on another connection (RFC 9113 §6.8, §8.7).
+                    self.ids.acceptRemote(id) catch {
+                        return self.connectionError(allocator, .protocol_error);
+                    };
+                    self.rememberClosed(id, true);
+                    return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
+                }
+                // Later HEADERS only update HPACK. Another RST_STREAM would
+                // violate the closed-stream rule (RFC 9113 §5.1).
+                return self.ignoreHeaders(allocator, header, headers_frame);
+            }
             if (self.closedReason(id)) |reset| {
                 if (reset) {
                     return self.discardHeaders(allocator, header, headers_frame, .stream_closed);
                 }
                 return self.connectionError(allocator, .stream_closed);
             }
-            const local_parity: u31 = if (self.options.role == .client) 1 else 0;
             if (id & 1 == local_parity) {
                 if (id < self.ids.local_next) {
                     return self.discardHeaders(allocator, header, headers_frame, .stream_closed);
@@ -881,12 +910,6 @@ pub const Session = struct {
             self.ids.acceptRemote(id) catch {
                 return self.connectionError(allocator, .protocol_error);
             };
-            if (self.goaway_sent) {
-                // This stream is above our GOAWAY boundary (RFC 9113 §6.8).
-                // REFUSED_STREAM guarantees no processing and permits retry (§8.7).
-                self.rememberClosed(id, true);
-                return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
-            }
             const stream_limit = self.local.max_concurrent_streams orelse self.options.max_streams;
             if (self.active_remote >= stream_limit or
                 self.streams.count() >= self.options.max_streams)
@@ -943,7 +966,7 @@ pub const Session = struct {
             };
         }
 
-        return self.startBlock(allocator, header, headers_frame, kind, end_stream, null);
+        return self.startBlock(allocator, header, headers_frame, kind, end_stream, .deliver);
     }
 
     /// A rejected HEADERS still carries a field block. RFC 9113 §4.3 requires
@@ -957,7 +980,24 @@ pub const Session = struct {
         headers_frame: frame.Headers,
         code: frame.ErrorCode,
     ) Error!?Event {
-        return self.startBlock(allocator, header, headers_frame, .request, false, code);
+        return self.startBlock(
+            allocator,
+            header,
+            headers_frame,
+            .request,
+            false,
+            .{ .reset = code },
+        );
+    }
+
+    /// A frame above the GOAWAY boundary updates HPACK and is then ignored.
+    fn ignoreHeaders(
+        self: *Session,
+        allocator: Allocator,
+        header: frame.Header,
+        headers_frame: frame.Headers,
+    ) Error!?Event {
+        return self.startBlock(allocator, header, headers_frame, .request, false, .drop);
     }
 
     fn startBlock(
@@ -967,7 +1007,7 @@ pub const Session = struct {
         headers_frame: frame.Headers,
         kind: EventKind,
         end_stream: bool,
-        discard: ?frame.ErrorCode,
+        disposition: BlockDisposition,
     ) Error!?Event {
         const id = header.stream_id;
         const block = self.block.start(
@@ -981,13 +1021,13 @@ pub const Session = struct {
         };
 
         if (block) |complete| {
-            return self.processBlock(allocator, id, complete, kind, end_stream, discard);
+            return self.processBlock(allocator, id, complete, kind, end_stream, disposition);
         }
         self.pending = .{
             .stream_id = id,
             .kind = kind,
             .end_stream = end_stream,
-            .discard = discard,
+            .disposition = disposition,
         };
         return null;
     }
@@ -1023,7 +1063,7 @@ pub const Session = struct {
                 complete,
                 pending.kind,
                 pending.end_stream,
-                pending.discard,
+                pending.disposition,
             );
         }
         return null;
@@ -1036,7 +1076,7 @@ pub const Session = struct {
         block: []const u8,
         kind: EventKind,
         end_stream: bool,
-        discard: ?frame.ErrorCode,
+        disposition: BlockDisposition,
     ) Error!?Event {
         // Running out of the decode storage means the section is over the
         // limit (see `init`). The decoder still works through the rest of the
@@ -1051,7 +1091,11 @@ pub const Session = struct {
             else => return self.connectionError(allocator, .compression_error),
         };
 
-        if (discard) |code| return self.failStream(allocator, id, code);
+        switch (disposition) {
+            .deliver => {},
+            .reset => |code| return self.failStream(allocator, id, code),
+            .drop => return null,
+        }
         const fields = decoded orelse return self.failStream(allocator, id, .enhance_your_calm);
 
         if (self.local.max_header_list_size) |limit| {
@@ -1116,7 +1160,7 @@ pub const Session = struct {
     ) Error!u31 {
         if (self.options.role != .client) return error.WrongRole;
         if (self.state == .closed) return error.ConnectionClosed;
-        if (self.goaway_received or self.goaway_sent) return error.ConnectionClosed;
+        if (self.goaway_received or self.goaway_sent != null) return error.ConnectionClosed;
         if (self.remote.max_concurrent_streams) |max| {
             if (self.active_local >= max) return error.TooManyStreams;
         }
@@ -1325,7 +1369,7 @@ pub const Session = struct {
         entries: []const frame.Setting,
     ) Error!void {
         if (self.state == .closed) return error.ConnectionClosed;
-        if (self.goaway_sent) return error.ConnectionClosed;
+        if (self.goaway_sent != null) return error.ConnectionClosed;
 
         var next = self.local;
         for (entries) |entry| {
@@ -1403,12 +1447,12 @@ pub const Session = struct {
 
     pub fn submitGoaway(self: *Session, allocator: Allocator, code: frame.ErrorCode) Error!void {
         if (self.state == .closed) return error.ConnectionClosed;
-        if (self.goaway_sent) return;
+        if (self.goaway_sent != null) return;
         var payload: [8]u8 = undefined;
         mem.writeInt(u32, payload[0..4], self.ids.last_remote, .big);
         mem.writeInt(u32, payload[4..8], @backingInt(code), .big);
         try self.appendFrame(allocator, .goaway, 0, 0, &payload);
-        self.goaway_sent = true;
+        self.goaway_sent = self.ids.last_remote;
     }
 
     pub fn submitPing(self: *Session, allocator: Allocator, payload: *const [8]u8) Error!void {
@@ -1557,6 +1601,13 @@ pub const Session = struct {
         return id <= self.ids.last_remote;
     }
 
+    fn isAfterGoaway(self: *const Session, id: u31) bool {
+        const last = self.goaway_sent orelse return false;
+        const local_parity: u31 = if (self.options.role == .client) 1 else 0;
+        if (id & 1 == local_parity) return false;
+        return id > last;
+    }
+
     fn removeStream(self: *Session, id: u31, reset: bool) ?Stream {
         const kv = self.streams.fetchRemove(id) orelse return null;
         self.removed_streams += 1;
@@ -1584,12 +1635,12 @@ pub const Session = struct {
     }
 
     fn connectionError(self: *Session, allocator: Allocator, code: frame.ErrorCode) Error!?Event {
-        if (!self.goaway_sent) {
+        if (self.goaway_sent == null) {
             var payload: [8]u8 = undefined;
             mem.writeInt(u32, payload[0..4], self.ids.last_remote, .big);
             mem.writeInt(u32, payload[4..8], @backingInt(code), .big);
             try self.appendFrame(allocator, .goaway, 0, 0, &payload);
-            self.goaway_sent = true;
+            self.goaway_sent = self.ids.last_remote;
         }
         self.state = .closed;
         return .{ .connection_error = .{ .code = code } };
@@ -3101,13 +3152,16 @@ test "a stream opened after our GOAWAY is REFUSED_STREAM (RFC 9113 §6.8, §8.7)
     const goaway_body = try frame.body(goaway.header, goaway.payload);
     try testing.expectEqual(first, goaway_body.goaway.last_stream_id);
 
-    const late = try client.submitRequest(testing.allocator, &request_fields, true);
+    const custom = request_fields ++ [_]Header{.{ .name = "x-custom", .value = "abcdefgh" }};
+    const late = try client.submitRequest(testing.allocator, &custom, true);
     try transfer(&client, &server);
     try testing.expect((try server.nextEvent(testing.allocator)) == null);
     const refused = try takeFrame(&server, &out);
     const refused_body = try frame.body(refused.header, refused.payload);
     try testing.expectEqual(late, refused.header.stream_id);
     try testing.expectEqual(frame.ErrorCode.refused_stream, refused_body.rst_stream.error_code);
+    // Refusal does not skip decompression (RFC 9113 §4.3).
+    try testing.expect(server.decoder.table.find(custom[custom.len - 1]) != null);
 
     // Refusing the late stream does not disturb one below the GOAWAY boundary.
     _ = try client.submitData(testing.allocator, first, "x", true);
@@ -3115,6 +3169,96 @@ test "a stream opened after our GOAWAY is REFUSED_STREAM (RFC 9113 §6.8, §8.7)
     const event = (try server.nextEvent(testing.allocator)).?;
     switch (event) {
         .data => |data| try testing.expect(data.end_stream),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+/// Open enough streams after GOAWAY to evict the first one from `closed`.
+/// Discard the GOAWAY and refusals so a test sees only later output.
+fn refuseLateRequests(client: *Session, server: *Session, count: usize) !u31 {
+    var first_late: ?u31 = null;
+    for (0..count) |_| {
+        const id = try client.submitRequest(testing.allocator, &request_fields, false);
+        if (first_late == null) first_late = id;
+    }
+    try transfer(client, server);
+    while (try server.nextEvent(testing.allocator)) |event| switch (event) {
+        .connection_error => return error.TestUnexpectedResult,
+        else => {},
+    };
+
+    var discard: [2048]u8 = undefined;
+    _ = server.send(&discard);
+    try testing.expect(!server.hasPendingOutput());
+    return first_late.?;
+}
+
+test "GOAWAY discards DATA after closed-list eviction (RFC 9113 §5.1, §6.8)" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    const accepted = try client.submitRequest(testing.allocator, &request_fields, false);
+    try transfer(&client, &server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+    try server.submitGoaway(testing.allocator, .no_error);
+    const late = try refuseLateRequests(&client, &server, closed_capacity + 1);
+
+    // Every late DATA frame returns its connection credit without another RST.
+    var out: [13]u8 = undefined;
+    for (0..3) |_| {
+        _ = try client.submitData(testing.allocator, late, "x", false);
+        try transfer(&client, &server);
+        try testing.expect((try server.nextEvent(testing.allocator)) == null);
+        try testing.expect(!server.isClosed());
+        try testing.expectEqual(@as(i64, 65_535), server.conn_recv.available);
+
+        const update = try takeFrame(&server, &out);
+        const update_body = try frame.body(update.header, update.payload);
+        try testing.expectEqual(frame.FrameType.window_update, update.header.type);
+        try testing.expectEqual(@as(u31, 0), update.header.stream_id);
+        try testing.expectEqual(@as(u31, 1), update_body.window_update.increment);
+    }
+    try testing.expect(!server.hasPendingOutput());
+
+    // The older stream still finishes its graceful drain.
+    _ = try client.submitData(testing.allocator, accepted, "ok", true);
+    try transfer(&client, &server);
+    const event = (try server.nextEvent(testing.allocator)).?;
+    switch (event) {
+        .data => |data| try testing.expectEqualStrings("ok", data.bytes),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "GOAWAY decodes late HEADERS after closed-list eviction (RFC 9113 §4.3, §6.8)" {
+    var client: Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    var server: Session = try .init(testing.allocator, .{ .role = .server });
+    defer server.deinit(testing.allocator);
+    try handshake(&client, &server, testing.allocator);
+
+    const accepted = try client.submitRequest(testing.allocator, &request_fields, false);
+    try transfer(&client, &server);
+    _ = (try server.nextEvent(testing.allocator)).?;
+    try server.submitGoaway(testing.allocator, .no_error);
+    const late = try refuseLateRequests(&client, &server, closed_capacity + 1);
+
+    const late_trailers = [_]Header{.{ .name = "x-late-trailer", .value = "decoded" }};
+    try client.submitTrailers(testing.allocator, late, &late_trailers);
+    try transfer(&client, &server);
+    try testing.expect((try server.nextEvent(testing.allocator)) == null);
+    try testing.expect(!server.isClosed());
+    try testing.expect(server.decoder.table.find(late_trailers[0]) != null);
+    try testing.expect(!server.hasPendingOutput());
+
+    _ = try client.submitData(testing.allocator, accepted, "ok", true);
+    try transfer(&client, &server);
+    const event = (try server.nextEvent(testing.allocator)).?;
+    switch (event) {
+        .data => |data| try testing.expectEqualStrings("ok", data.bytes),
         else => return error.TestUnexpectedResult,
     }
 }

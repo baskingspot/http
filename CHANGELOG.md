@@ -150,14 +150,18 @@ All notable changes to http are recorded here. The format follows
   `H3_FRAME_ERROR`, not a stream that waits for bytes that will never come.
 - Both engines close every stream handle they still hold when a connection
   ends, including a stream kept open for a held field section.
-- `h2.Session.submitData` no longer retains unused 4 KiB output chunks for
-  each DATA frame over 4 KiB; reservations reuse space from the write cursor.
+- `h2.Session.submitData` no longer retains unused 4 KiB output chunks when a
+  frame header plus payload exceeds 4096 bytes (payloads over 4087 bytes).
+  Header blocks reserving over 4096 bytes leaked chunks the same way. All
+  reservations now reuse space from the write cursor.
 - `h2.Session` decompresses and discards the field block on a stream refused
   at the stream limit, keeping HPACK synchronized for later requests (RFC 9113
   §4.3).
 - `h2.Session` refuses a peer stream opened after `submitGoaway` with
-  REFUSED_STREAM instead of dispatching it; existing streams still finish (RFC
-  9113 §6.8, §8.7).
+  REFUSED_STREAM instead of dispatching it. Later DATA returns connection
+  flow-control credit, and later HEADERS updates HPACK before discard. Neither
+  sends another RST_STREAM or ends older streams after closed-list eviction
+  (RFC 9113 §5.1, §6.8, §8.7).
 
 ## [0.8.2] - 2026-11-23
 
