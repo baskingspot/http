@@ -76,8 +76,11 @@ pub const RequestOptions = struct {
     connect_deadline: time.OptionalTimestamp = .none,
     /// Runs during resolve and between connect poll slices.
     progress: ?transport.Progress = null,
-    /// Connect here instead of resolving the URL's host.
+    /// Connect here instead of resolving the URL's host, or the proxy's.
     address: ?Io.net.IpAddress = null,
+    /// Send through this proxy, and every redirect that is followed too. A
+    /// caller that picks a proxy by host follows redirects itself.
+    proxy: ?transport.Proxy = null,
     /// Follow a `Location` on 301, 302, 303, 307, and 308.
     follow_redirects: bool = true,
     /// Refuse a chain longer than this with `error.TooManyRedirects`.
@@ -124,20 +127,24 @@ pub const Client = struct {
         hooked: bool = false,
     };
 
-    /// The origin a pooled connection serves: scheme, host, and port.
+    /// The origin a pooled connection serves, and the way there: scheme, host,
+    /// port, and proxy.
     const Key = struct {
         scheme: Scheme,
         port: u16,
         host_len: u8,
         host: [Io.net.HostName.max_len]u8,
+        /// `hashProxy` of the proxy, whose credentials have no bound to store.
+        proxy: ?u64,
 
-        fn fromUrl(url: Url) ?Key {
+        fn init(url: Url, proxy: ?transport.Proxy) ?Key {
             if (url.host.len > Io.net.HostName.max_len) return null;
             var key: Key = .{
                 .scheme = url.scheme,
                 .port = url.port,
                 .host_len = @intCast(url.host.len),
                 .host = undefined,
+                .proxy = hashProxy(proxy),
             };
             @memcpy(key.host[0..url.host.len], url.host);
             return key;
@@ -147,9 +154,21 @@ pub const Client = struct {
             return self.host[0..self.host_len];
         }
 
-        fn matches(self: *const Key, url: Url) bool {
+        fn hashProxy(proxy: ?transport.Proxy) ?u64 {
+            const value = proxy orelse return null;
+            var hash: std.hash.Wyhash = .init(0);
+            hash.update(mem.asBytes(&value.port));
+            hash.update(value.host);
+            // No host holds a zero, so the two strings cannot run together.
+            hash.update(&.{0});
+            hash.update(value.authorization);
+            return hash.final();
+        }
+
+        fn matches(self: *const Key, url: Url, proxy: ?transport.Proxy) bool {
             return self.scheme == url.scheme and
                 self.port == url.port and
+                self.proxy == hashProxy(proxy) and
                 mem.eql(u8, self.hostSlice(), url.host);
         }
     };
@@ -253,13 +272,28 @@ pub const Client = struct {
         if (options.body_reader != null and options.body.len != 0) {
             return error.BodyNotAllowed;
         }
-        const value: Request = .{
+        var value: Request = .{
             .method = options.method,
             .scheme = url.scheme,
             .authority = url.authority,
             .target = url.target,
             .headers = options.headers,
             .body = options.body,
+        };
+        var target: []const u8 = "";
+        defer self.allocator.free(target);
+        var headers: []const Header = &.{};
+        defer self.allocator.free(headers);
+        // A tunnel hides the request from the proxy, so only cleartext changes.
+        if (options.proxy) |proxy| if (url.scheme == .http) {
+            target = try self.allocator.print("http://{s}{s}", .{ url.authority, url.target });
+            value.target = target;
+            if (proxy.authorization.len != 0) {
+                headers = try mem.concat(self.allocator, Header, &.{ options.headers, &.{
+                    .{ .name = "Proxy-Authorization", .value = proxy.authorization },
+                } });
+                value.headers = headers;
+            }
         };
         if (options.body_reader) |reader| return self.requestStream(value, reader);
         return self.request(value);
@@ -360,6 +394,11 @@ pub const Client = struct {
         return stripCredentials(allocator, headers);
     }
 
+    /// Expose which proxies share a connection to the same tests.
+    pub fn sameWayForTest(a: ?transport.Proxy, b: ?transport.Proxy) bool {
+        return Key.hashProxy(a) == Key.hashProxy(b);
+    }
+
     /// The caller's fields minus the credentials, for a redirect that leaves
     /// the origin. Names compare case-insensitively.
     fn stripCredentials(allocator: Allocator, headers: []const Header) ![]Header {
@@ -415,6 +454,9 @@ pub const Client = struct {
             options.connect_deadline
         else
             dialing.connect_deadline;
+        if (options.proxy != null and
+            url.scheme == .http and
+            dialing.plain_transport.config.protocol == .h2) return error.ProxyUnsupported;
         // The scheme chooses the transport: cleartext, or the TLS connector the
         // caller supplied. A client without one cannot reach `https`.
         const connector = switch (url.scheme) {
@@ -429,6 +471,7 @@ pub const Client = struct {
             .connect_deadline = connect_deadline,
             .progress = options.progress,
             .address = options.address,
+            .proxy = options.proxy,
         });
         // The connection is deinit'ed exactly once: here until the client
         // owns it, and through closeConnection after that.
@@ -445,7 +488,7 @@ pub const Client = struct {
             },
         });
         dialing.connection = connection;
-        dialing.key = Key.fromUrl(url);
+        dialing.key = Key.init(url, options.proxy);
         dialing.hooked = options.progress != null;
         connection_owned = false;
         errdefer self.closeConnection();
@@ -517,7 +560,7 @@ pub const Client = struct {
         const dialing = if (self.dialing) |*dialing| dialing else return false;
         if (dialing.connection == null) return false;
         const key = dialing.key orelse return false;
-        if (!key.matches(url.*)) return false;
+        if (!key.matches(url.*, options.proxy)) return false;
         // A hook cannot be added to a connection dialed without one.
         if ((options.progress != null) != dialing.hooked) return false;
         return switch (self.inner orelse return false) {
