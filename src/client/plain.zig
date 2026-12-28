@@ -29,6 +29,7 @@ const builtin = @import("builtin");
 const stdx = @import("stdx");
 const time = stdx.time;
 
+const h1 = @import("../h1/root.zig");
 const Header = @import("../header.zig").Header;
 const Url = @import("../uri.zig").Url;
 const BufferedWriter = @import("buffered_writer.zig").BufferedWriter;
@@ -84,6 +85,15 @@ pub const Error = error{
     ConcurrencyUnavailable,
     /// Allocation failed.
     OutOfMemory,
+    /// The proxy's credentials cannot stand in a field, or fill the head.
+    InvalidProxy,
+    /// The proxy wants other credentials, or any (407).
+    ProxyAuthenticationRequired,
+    /// The proxy answered CONNECT with another status than 2xx.
+    TunnelRefused,
+    /// The proxy answered CONNECT with something else than one response head,
+    /// or closed the connection.
+    TunnelFailed,
 };
 
 // ast-grep-ignore: public-struct-field-default -- options bag; h1 is the cleartext default
@@ -148,7 +158,14 @@ pub const Connection = struct {
         errdefer stream.close(context.io);
 
         const self = try context.gpa.create(Connection);
-        self.* = .{
+        self.* = .over(context, stream, config.protocol);
+        self.out.init(&self.raw_writer);
+        return self;
+    }
+
+    /// `out` is for the caller to initialize, once this has its final place.
+    fn over(context: transport.Context, stream: Io.net.Stream, protocol: Protocol) Connection {
+        return .{
             .allocator = context.gpa,
             .io = context.io,
             .stream = stream,
@@ -164,14 +181,12 @@ pub const Connection = struct {
                 .end = 0,
             },
             .out = undefined,
-            .protocol = config.protocol,
+            .protocol = protocol,
             .cancel = context.progress,
             .deadline = context.deadline,
             .read_cause = null,
             .write_cause = null,
         };
-        self.out.init(&self.raw_writer);
-        return self;
     }
 
     fn handle(self: *Connection) transport.Connection {
@@ -465,6 +480,8 @@ pub const Keepalive = struct {
 
 /// Resolve and connect the URL's host without wrapping the stream in an HTTP
 /// connection. A TLS connector uses this and then adds its own record layer.
+/// With `Context.proxy` the stream goes to the proxy, and for an `https` URL
+/// it is a tunnel to the host already.
 pub fn connectStream(context: transport.Context, options: DialOptions) Error!Io.net.Stream {
     const stream = try dial(context);
     errdefer stream.close(context.io);
@@ -480,7 +497,77 @@ pub fn connectStream(context: transport.Context, options: DialOptions) Error!Io.
         ) catch return error.SystemResources;
     }
     if (options.keepalive) |value| try applyKeepalive(stream, value);
+    if (context.proxy) |proxy| {
+        if (context.url.scheme == .https) try openTunnel(context, proxy, stream);
+    }
     return stream;
+}
+
+/// Longest CONNECT request, and longest head of its answer.
+const max_tunnel_head = 8 * 1024;
+const max_tunnel_headers = 64;
+
+/// Ask the proxy for a tunnel to the URL's host. After this, every byte on the
+/// stream is the host's.
+fn openTunnel(
+    context: transport.Context,
+    proxy: transport.Proxy,
+    stream: Io.net.Stream,
+) Error!void {
+    // This borrows the stream for the deadline and the hook of its reads and
+    // writes, and is never closed.
+    var connection: Connection = .over(context, stream, .h1);
+    connection.deadline = context.dialDeadline();
+
+    var buffer: [max_tunnel_head]u8 = undefined;
+    const request = try writeConnect(&buffer, context.url, proxy);
+    writeFully(&connection, request) catch |err| return dialError(err);
+
+    var headers: [max_tunnel_headers]Header = undefined;
+    var conn: h1.ClientConn = .init(.{ .recv_buffer = &buffer, .headers = &headers });
+    conn.start(.CONNECT);
+    while (true) {
+        var iovecs: [1][]u8 = .{conn.recvBuffer()};
+        const count = readOnce(&connection, &iovecs) catch |err| return dialError(err);
+        if (count == 0) return error.TunnelFailed;
+        var event = conn.received(count) catch return error.TunnelFailed;
+        while (event == .response) {
+            const status = event.response.head.status;
+            if (status.class() != .informational) {
+                if (status.code() == 407) return error.ProxyAuthenticationRequired;
+                if (status.class() != .success) return error.TunnelRefused;
+                // A TLS server waits for its client, so these are not from it.
+                if (conn.cursor != conn.used) return error.TunnelFailed;
+                return;
+            }
+            conn.start(.CONNECT);
+            event = conn.next() catch return error.TunnelFailed;
+        }
+    }
+}
+
+fn writeConnect(buffer: []u8, url: Url, proxy: transport.Proxy) Error![]const u8 {
+    var authority_buffer: [HostName.max_len + "[]:65535".len]u8 = undefined;
+    const authority = (if (mem.findScalar(u8, url.host, ':') != null)
+        mem.print(&authority_buffer, "[{s}]:{d}", .{ url.host, url.port })
+    else
+        mem.print(&authority_buffer, "{s}:{d}", .{ url.host, url.port })) catch
+        return error.InvalidHost;
+
+    var out: Io.Writer = .fixed(buffer);
+    const w: h1.Writer = .init(&out);
+    w.requestLine(.CONNECT, authority, .@"HTTP/1.1") catch return error.InvalidHost;
+    w.field("Host", authority) catch return error.InvalidHost;
+    if (proxy.authorization.len != 0) {
+        w.field("Proxy-Authorization", proxy.authorization) catch return error.InvalidProxy;
+    }
+    w.endFields() catch return error.InvalidProxy;
+    return out.buffered();
+}
+
+/// A stop during a dial has one name, whichever step it ended.
+fn dialError(err: Error) Error {
+    return if (err == error.Canceled) error.Stopped else err;
 }
 
 /// Apply the TCP keepalive socket options. Linux names the idle timer
@@ -520,7 +607,11 @@ fn dial(context: transport.Context) Error!Io.net.Stream {
     }
 
     var addresses: [max_addresses]IpAddress = undefined;
-    const count = try resolve(context.io, context.url.host, context.url.port, &addresses);
+    const host, const port = if (context.proxy) |proxy|
+        .{ proxy.host, proxy.port }
+    else
+        .{ context.url.host, context.url.port };
+    const count = try resolve(context.io, host, port, &addresses);
     if (count == 0) return error.UnknownHostName;
 
     var last: Error = error.UnknownHostName;
@@ -1240,13 +1331,13 @@ const KeepAlive = struct {
             var reader = stream.reader(self.io, &.{});
             var buffer: [256]u8 = undefined;
             var writer = stream.writer(self.io, &buffer);
-            while (true) {
+            connection: while (true) {
                 var request: [1024]u8 = undefined;
                 var used: usize = 0;
                 while (used < request.len) {
                     var iovecs: [1][]u8 = .{request[used..]};
-                    const n = reader.interface.readVec(&iovecs) catch return;
-                    if (n == 0) return;
+                    const n = reader.interface.readVec(&iovecs) catch break :connection;
+                    if (n == 0) break :connection;
                     used += n;
                     if (mem.find(u8, request[0..used], "\r\n\r\n") != null) break;
                 }
@@ -1448,6 +1539,188 @@ test "a redirect chain longer than max_redirects is refused" {
         .method = .GET,
         .max_redirects = 2,
     }));
+}
+
+/// The fixture is the proxy: the host of the URL is nowhere.
+fn proxyAt(fixture: *const KeepAlive, authorization: []const u8) transport.Proxy {
+    return .{
+        .host = "127.0.0.1",
+        .port = fixture.address.getPort(),
+        .authorization = authorization,
+    };
+}
+
+test "an http request goes to the proxy in absolute form" {
+    var fixture: KeepAlive = undefined;
+    try fixture.init("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", 3);
+    defer fixture.deinit();
+
+    const client = try dispatch.Client.create(testing.allocator, testing.io, .{});
+    defer client.destroy();
+
+    var text: [64]u8 = undefined;
+    // The last two differ only in the proxy, which is the same peer.
+    const direct = try mem.print(&text, "http://127.0.0.1:{d}/c?d", .{fixture.address.getPort()});
+    const steps = [_]struct { url: []const u8, authorization: ?[]const u8, accepted: usize }{
+        .{ .url = "http://nowhere.invalid:81/a?b", .authorization = "Basic dTpw", .accepted = 1 },
+        .{ .url = "http://nowhere.invalid:81?e", .authorization = "Basic dTpw", .accepted = 1 },
+        .{ .url = direct, .authorization = "Basic dTpw", .accepted = 2 },
+        .{ .url = direct, .authorization = null, .accepted = 3 },
+    };
+    for (steps) |step| {
+        var response = try client.fetch(step.url, .{
+            .method = .GET,
+            .headers = &.{.{ .name = "Accept", .value = "*/*" }},
+            .proxy = if (step.authorization) |value| proxyAt(&fixture, value) else null,
+        });
+        const bytes = try response.readBody(testing.allocator, .limited(16));
+        testing.allocator.free(bytes);
+        response.body.close();
+        try testing.expectEqual(step.accepted, fixture.accepted);
+    }
+
+    var expected: [512]u8 = undefined;
+    const proxied = " HTTP/1.1\r\nAccept: */*\r\nProxy-Authorization: Basic dTpw\r\nHost: ";
+    try testing.expectEqualStrings(try mem.print(
+        &expected,
+        "GET http://nowhere.invalid:81/a?b" ++ proxied ++ "nowhere.invalid:81\r\n\r\n" ++
+            "GET http://nowhere.invalid:81/?e" ++ proxied ++ "nowhere.invalid:81\r\n\r\n" ++
+            "GET http://127.0.0.1:{0d}/c?d" ++ proxied ++ "127.0.0.1:{0d}\r\n\r\n" ++
+            "GET /c?d HTTP/1.1\r\nAccept: */*\r\nHost: 127.0.0.1:{0d}\r\n\r\n",
+        .{fixture.address.getPort()},
+    ), fixture.captured[0..fixture.captured_len]);
+}
+
+test "other credentials, another port, or a proxy at all are another connection" {
+    const a: transport.Proxy = .{ .host = "p", .port = 1, .authorization = "x" };
+    const others = [_]?transport.Proxy{
+        null,
+        .{ .host = "p", .port = 1 },
+        .{ .host = "p", .port = 2, .authorization = "x" },
+        .{ .host = "px", .port = 1 },
+        .{ .host = "q", .port = 1, .authorization = "x" },
+    };
+    try testing.expect(dispatch.Client.sameWayForTest(a, a));
+    try testing.expect(dispatch.Client.sameWayForTest(null, null));
+    for (others) |other| try testing.expect(!dispatch.Client.sameWayForTest(a, other));
+}
+
+test "h2c does not go through a proxy" {
+    const client = try dispatch.Client.create(testing.allocator, testing.io, .{
+        .plain = .{ .protocol = .h2 },
+    });
+    defer client.destroy();
+    try testing.expectError(error.ProxyUnsupported, client.fetch("http://nowhere.invalid/", .{
+        .method = .GET,
+        .proxy = .{ .host = "127.0.0.1", .port = 1 },
+    }));
+}
+
+/// Dial `url_text` through a proxy that gives `answer`, and return what it read.
+fn tunnel(url_text: []const u8, answer: []const u8, asked: []u8, deadline_ms: u64) ![]u8 {
+    var fixture: KeepAlive = undefined;
+    try fixture.init("", 1);
+    fixture.responses = &.{answer};
+    defer fixture.deinit();
+    const url: Url = try .parse(testing.allocator, url_text);
+    defer url.deinit(testing.allocator);
+
+    const now: u64 = @intCast(time.now(.awake).nanoseconds);
+    const stream = try connectStream(.{
+        .io = testing.io,
+        .gpa = testing.allocator,
+        .url = url,
+        .connect_deadline = try .init(.fromNanoseconds(now + deadline_ms * std.time.ns_per_ms)),
+        .proxy = proxyAt(&fixture, "Basic dTpw"),
+    }, .{});
+    stream.close(testing.io);
+    const read = fixture.captured[0..fixture.captured_len];
+    @memcpy(asked[0..read.len], read);
+    return asked[0..read.len];
+}
+
+test "an https dial asks the proxy for a tunnel" {
+    var asked: [512]u8 = undefined;
+    // RFC 9110 §9.3.6: the port is always there, and any 2xx opens the tunnel,
+    // whose Content-Length means nothing.
+    try testing.expectEqualStrings(
+        "CONNECT nowhere.invalid:443 HTTP/1.1\r\nHost: nowhere.invalid:443\r\n" ++
+            "Proxy-Authorization: Basic dTpw\r\n\r\n",
+        try tunnel(
+            "https://nowhere.invalid/secret",
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 204 Yes\r\nContent-Length: 9\r\n\r\n",
+            &asked,
+            5000,
+        ),
+    );
+    try testing.expectEqualStrings(
+        "CONNECT [::1]:8443 HTTP/1.1\r\nHost: [::1]:8443\r\n" ++
+            "Proxy-Authorization: Basic dTpw\r\n\r\n",
+        try tunnel("https://[::1]:8443/", "HTTP/1.1 200 OK\r\n\r\n", &asked, 5000),
+    );
+}
+
+test "a proxy that opens no tunnel ends the dial" {
+    const cases = [_]struct { answer: []const u8, expected: Error }{
+        .{
+            .answer = "HTTP/1.1 407 No\r\nContent-Length: 0\r\n\r\n",
+            .expected = error.ProxyAuthenticationRequired,
+        },
+        .{ .answer = "HTTP/1.1 502 Bad\r\n\r\nno", .expected = error.TunnelRefused },
+        .{ .answer = "HTTP/1.1 302 Go\r\nLocation: /\r\n\r\n", .expected = error.TunnelRefused },
+        .{ .answer = "HTTP/1.1 200 OK\r\n\r\nx", .expected = error.TunnelFailed },
+        .{ .answer = "HTTP/1.1 200 OK\r\n", .expected = error.TunnelFailed },
+        .{ .answer = "HTTP/1.1 101 Up\r\n\r\n", .expected = error.TunnelFailed },
+        .{ .answer = "SSH-2.0-x\r\n\r\n", .expected = error.TunnelFailed },
+        .{ .answer = "", .expected = error.TunnelFailed },
+        .{
+            .answer = "HTTP/1.1 200 OK\r\nA: " ++ @as([max_tunnel_head]u8, @splat('a')),
+            .expected = error.TunnelFailed,
+        },
+    };
+    var asked: [512]u8 = undefined;
+    for (cases) |case| {
+        try testing.expectError(case.expected, tunnel(
+            "https://nowhere.invalid/",
+            case.answer,
+            &asked,
+            5000,
+        ));
+    }
+}
+
+test "the dial deadline and the hook end the wait for a tunnel" {
+    var listener = try (try IpAddress.parseLiteral("127.0.0.1:0")).listen(testing.io, .{
+        .mode = .stream,
+    });
+    defer listener.deinit(testing.io);
+    const url: Url = try .parse(testing.allocator, "https://nowhere.invalid/");
+    defer url.deinit(testing.allocator);
+    // The kernel accepts, and nobody answers.
+    const now: u64 = @intCast(time.now(.awake).nanoseconds);
+    var context: transport.Context = .{
+        .io = testing.io,
+        .gpa = testing.allocator,
+        .url = url,
+        .connect_deadline = try .init(.fromNanoseconds(now + 50 * std.time.ns_per_ms)),
+        .proxy = .{ .host = "127.0.0.1", .port = listener.socket.address.getPort() },
+    };
+    try testing.expectError(error.TimedOut, connectStream(context, .{}));
+
+    var stop: TransferStop = .{ .io = testing.io, .after_ns = 0 };
+    context.connect_deadline = .none;
+    context.progress = .{ .context = &stop, .step = TransferStop.step };
+    try testing.expectError(error.Stopped, connectStream(context, .{}));
+}
+
+test "credentials that would add a field, or fill the head, are refused" {
+    var buffer: [max_tunnel_head]u8 = undefined;
+    const url: Url = try .parse(testing.allocator, "https://nowhere.invalid/");
+    const long: [max_tunnel_head]u8 = @splat('a');
+    for ([_][]const u8{ "a\r\nB: c", &long }) |value| {
+        const proxy: transport.Proxy = .{ .host = "p", .port = 1, .authorization = value };
+        try testing.expectError(error.InvalidProxy, writeConnect(&buffer, url, proxy));
+    }
 }
 
 test "credentials are stripped when a redirect leaves the origin" {

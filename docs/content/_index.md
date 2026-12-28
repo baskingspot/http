@@ -844,7 +844,7 @@ or `.ca_bundle` borrows a store you loaded yourself. `.insecure_no_chain_anchor`
 skips the store entirely and is for tests only.
 
 A client keeps one connection alive. The next request to the same scheme, host,
-and port reuses it when the previous body finished cleanly and the peer did not
+port, and proxy reuses it when the previous body finished cleanly and the peer did not
 send `Connection: close`; otherwise the old connection is closed and a new one
 dialed. So close the body before the next call, and the second request to a
 host pays no TCP or TLS handshake. A reused connection the peer has since
@@ -896,6 +896,15 @@ try client.init(gpa, io, .{ .tls = connector.handle() });
 `error.WrongAlpn`, and an `http` URL is `error.PlainUnsupported`. Certificate
 names come from the URL host, so `RequestOptions.address` pins the address
 without changing SNI or the DNS-ID check.
+
+`RequestOptions.proxy` sends a request through an HTTP proxy, and
+`Proxy.authorization` is the `Proxy-Authorization` value it gets. An `http` URL
+goes to the proxy in absolute form. For an `https` URL the connector asks for a
+tunnel with CONNECT and runs TLS to the host inside it, so the proxy sees only
+the host and port. A proxy that refuses is `error.ProxyAuthenticationRequired`
+or `error.TunnelRefused`. The client never reads `https_proxy` or `no_proxy`
+from the environment, never dials around a proxy you set, and speaks no SOCKS;
+h2c through a proxy is `error.ProxyUnsupported`.
 
 That seam keeps the client's HTTP logic protocol-neutral: the core names no TLS
 type, so an `https` connector comes from `http.tls` or from any module that
