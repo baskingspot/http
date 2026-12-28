@@ -5,6 +5,13 @@ All notable changes to http are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-28
+
+### Changed
+
+- The `tls` and `quic` pins move to v0.12.0 and `dbfc6ce`. Consumers get one
+  copy each of `stdx`, `tls`, `crypto`, and `arch`.
+
 ## [0.9.0] - 2026-12-27
 
 ### Added

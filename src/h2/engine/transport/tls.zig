@@ -89,7 +89,7 @@ pub const Transport = struct {
 
             // `reassembly` stays null: the adapter puts it in `scratch`.
             var config: Handshake.Config = .{
-                .keypairs = try .init(.generate()),
+                .keypairs = try .init(try .generate()),
                 .random = undefined,
             };
             defer config.keypairs.secureZero();

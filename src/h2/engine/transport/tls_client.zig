@@ -78,8 +78,9 @@ pub const Transport = struct {
         client: Client,
         record: [tls.RecordBuffer.min_storage]u8,
         out: [tls.frame.max_wire_record_len]u8,
-        /// Handshake-message reassembly. A client must hold the server's
-        /// Certificate chain, which routinely spans records.
+        scratch: Client.HandshakeScratch,
+        /// A fragmented KeyUpdate or NewSessionTicket can arrive after the
+        /// handshake releases its scratch storage.
         reassembly: [Handshake.recommended_handshake_storage]u8,
         /// `Client.Options.alpn` is a list the handshake keeps referring to, so
         /// the one-entry list must outlive `init`. A stack temporary here would
@@ -108,13 +109,14 @@ pub const Transport = struct {
             self.required_alpn = options.alpn;
             self.allocator = allocator;
             self.peer_alert = null;
+            self.scratch = .init;
 
             var config: Handshake.Config = .{
-                .keypairs = try .init(.generate()),
+                .keypairs = try .init(try .generate()),
                 .host_name = options.host_name,
                 .now_sec = options.now_sec,
                 .random = undefined,
-                .reassembly = &self.reassembly,
+                .reassembly = null,
             };
             defer config.keypairs.secureZero();
             defer config.random.secureZero();
@@ -128,8 +130,13 @@ pub const Transport = struct {
                     .now_sec = options.now_sec,
                     .alpn = &self.alpn_list,
                 },
+                &self.scratch,
                 config,
-                .{ .record = &self.record, .out = &self.out },
+                .{
+                    .record = &self.record,
+                    .out = &self.out,
+                    .reassembly = &self.reassembly,
+                },
             );
             return self;
         }
@@ -138,6 +145,8 @@ pub const Transport = struct {
             self.client.deinit();
             std.crypto.secureZero(u8, &self.record);
             std.crypto.secureZero(u8, &self.out);
+            std.crypto.secureZero(u8, &self.scratch.reassembly);
+            std.crypto.secureZero(u8, &self.scratch.leaf_key);
             std.crypto.secureZero(u8, &self.reassembly);
             const allocator = self.allocator;
             allocator.destroy(self);
@@ -404,7 +413,7 @@ test "a client and server complete a handshake over pumpable buffers" {
     var server_record: [tls.RecordBuffer.min_storage]u8 = undefined;
     var server_out: [tls.frame.max_wire_record_len]u8 = undefined;
     var server_config: ServerHandshake.Config = .{
-        .keypairs = try .init(.generate()),
+        .keypairs = try .init(try .generate()),
         .random = undefined,
     };
     defer server_config.keypairs.secureZero();

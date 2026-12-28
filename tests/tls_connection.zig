@@ -127,7 +127,7 @@ const ServerThread = struct {
         var record: [tls.RecordBuffer.min_storage]u8 = undefined;
         var out: [tls.frame.max_wire_record_len]u8 = undefined;
         var config: ServerHandshake.Config = .{
-            .keypairs = try .init(.generate()),
+            .keypairs = try .init(try .generate()),
             .random = undefined,
         };
         defer config.keypairs.secureZero();
