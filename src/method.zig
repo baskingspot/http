@@ -153,7 +153,7 @@ test "safe and idempotent agree with RFC 9110 §9.2" {
     const info = @typeInfo(Method).@"union";
     inline for (info.field_names, info.field_types) |name, FieldType| {
         if (comptime FieldType != void) continue;
-        const method: Method = Method.parse(name);
+        const method: Method = .parse(name);
         // Safe implies idempotent, and GET and HEAD are both.
         if (method.safe()) try testing.expect(method.idempotent());
     }
