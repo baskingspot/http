@@ -929,7 +929,7 @@ how a long-lived watch loop keeps a per-read bound without reconnecting.
 
 `Client.create(allocator, io, options)` allocates the client and returns a
 pointer; `destroy` frees it. `init` remains for a client that lives on the
-stack. A 3xx with a `Location` is followed up to `max_redirects` (10) times:
+stack. A 3xx with a `Location` is followed up to `max_redirects` times:
 303 and a 301/302 after a non-GET become a `GET` without the body, 307 and 308
 keep the method and replay the body, and `Authorization`, `Cookie`, and
 `Proxy-Authorization` are dropped when the redirect changes origin. A streamed
