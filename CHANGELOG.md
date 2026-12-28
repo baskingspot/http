@@ -5,6 +5,14 @@ All notable changes to http are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `client.RequestOptions.proxy` sends a request through an HTTP proxy: an `http`
+  URL in absolute form, and an `https` URL in a CONNECT tunnel.
+  `client.transport.Proxy` holds its host, port, and `Proxy-Authorization`. A
+  connector of your own must honor `client.transport.Context.proxy`;
+  `client.plain.connectStream` does it for you.
+
 ## [0.9.1] - 2026-12-28
 
 ### Changed

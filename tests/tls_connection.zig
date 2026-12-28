@@ -409,6 +409,104 @@ test "the connector dials https and serves a request" {
     try testing.expect(response.body.outcome() == null);
 }
 
+/// An HTTP proxy for one CONNECT, which goes to `target` whatever its name.
+const TunnelProxy = struct {
+    io: Io,
+    listener: Io.net.Server,
+    target: Io.net.IpAddress,
+    asked: [512]u8 = undefined,
+    asked_len: usize = 0,
+
+    fn run(self: *TunnelProxy) !void {
+        const client = try self.listener.accept(self.io);
+        defer client.close(self.io);
+        while (!std.mem.endsWith(u8, self.asked[0..self.asked_len], "\r\n\r\n")) {
+            const n = try Platform.read(client.socket.handle, self.asked[self.asked_len..]);
+            if (n == 0) return error.EndOfStream;
+            self.asked_len += n;
+        }
+        const server = try self.target.connect(self.io, .{ .mode = .stream });
+        defer server.close(self.io);
+        _ = try Platform.send(client.socket.handle, &.{}, "HTTP/1.1 200 Go\r\n\r\n");
+
+        const back: std.Thread = try .spawn(.{}, pump, .{ self.io, server, client });
+        defer back.join();
+        pump(self.io, client, server);
+    }
+
+    fn pump(io: Io, source: Io.net.Stream, sink: Io.net.Stream) void {
+        // The other pump ends too once its reads do.
+        defer source.shutdown(io, .both) catch {}; // ziglint-ignore: Z026
+        defer sink.shutdown(io, .both) catch {}; // ziglint-ignore: Z026
+        var buffer: [4096]u8 = undefined;
+        while (true) {
+            const n = Platform.read(source.socket.handle, &buffer) catch return;
+            if (n == 0) return;
+            var rest: []const u8 = buffer[0..n];
+            while (rest.len != 0) {
+                rest = rest[Platform.send(sink.socket.handle, &.{}, rest) catch return ..];
+            }
+        }
+    }
+};
+
+test "https runs to the server through a proxy's tunnel" {
+    const allocator = testing.allocator;
+
+    const leaf_der = try derAlloc(allocator, leaf_b64);
+    defer allocator.free(leaf_der);
+    const ca_pem = try pemAlloc(allocator, ca_b64);
+    defer allocator.free(ca_pem);
+
+    var harness: Harness = undefined;
+    try harness.init(allocator, leaf_der, .{
+        .alpn = &.{"http/1.1"},
+        .response = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+    });
+    defer harness.deinit();
+
+    const any: Io.net.IpAddress = try .parseLiteral("127.0.0.1:0");
+    var proxy: TunnelProxy = .{
+        .io = testing.io,
+        .listener = try any.listen(testing.io, .{ .mode = .stream }),
+        .target = harness.address,
+    };
+    defer proxy.listener.deinit(testing.io);
+    var running = try testing.io.concurrent(TunnelProxy.run, .{&proxy});
+    defer running.cancel(testing.io) catch {}; // ziglint-ignore: Z026
+
+    var connector: http_tls.client.Connector = .init(.{ .trust = .{ .pem = ca_pem } });
+    const client: *http.client.Client = try .create(allocator, testing.io, .{
+        .tls = connector.handle(),
+    });
+    defer client.destroy();
+
+    // The name resolves nowhere, and the certificate is checked against it.
+    var response = try client.fetch("https://ztls.server.test/v1/secret", .{
+        .method = .GET,
+        .proxy = .{
+            .host = "127.0.0.1",
+            .port = proxy.listener.socket.address.getPort(),
+            .authorization = "Basic dTpw",
+        },
+    });
+    defer response.body.close();
+    const body = try response.readBody(allocator, .limited(16));
+    defer allocator.free(body);
+    try testing.expectEqualStrings("hello", body);
+
+    try testing.expectEqualStrings(
+        "CONNECT ztls.server.test:443 HTTP/1.1\r\nHost: ztls.server.test:443\r\n" ++
+            "Proxy-Authorization: Basic dTpw\r\n\r\n",
+        proxy.asked[0..proxy.asked_len],
+    );
+    // The server gets the request in origin form, and nothing meant for the proxy.
+    try testing.expectEqualStrings(
+        "GET /v1/secret HTTP/1.1\r\nHost: ztls.server.test\r\n\r\n",
+        harness.thread_data.request[0..harness.thread_data.request_len],
+    );
+}
+
 test "a peer that skips ALPN still speaks HTTP/1.1" {
     const allocator = testing.allocator;
 
