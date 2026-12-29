@@ -29,10 +29,9 @@ const tls_nonblocking = @import("tls_nonblocking");
 const Client = tls_nonblocking.Client;
 const Server = tls_nonblocking.Server;
 
-const http = @import("../../../root.zig");
-const common = http.h2.engine.transport;
+const wait = @import("../../../transport/wait.zig");
+const common = @import("../transport.zig");
 const Event = common.Event;
-const wait = http.h2.engine.wait;
 
 pub const Transport = struct {
     // ast-grep-ignore: public-struct-field-default -- options bag; alpn defaults to h2
