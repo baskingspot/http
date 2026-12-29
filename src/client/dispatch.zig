@@ -474,9 +474,10 @@ pub const Client = struct {
     /// idle connection, so one fresh dial is safe.
     ///
     /// A retry replays the request, so it applies only before any response
-    /// bytes arrive. A 1xx head, a partial head, or a peer frame is a response
-    /// that must surface unchanged. Both adapters track response bytes per
-    /// exchange, so an idle h2 clean EOF still retries until a frame arrives.
+    /// evidence arrives. A 1xx head, a partial head, or a response frame is a
+    /// response that must surface unchanged. Both adapters track response
+    /// evidence per exchange, so an idle h2 clean EOF still retries until a
+    /// response event or buffered frame bytes arrive.
     /// A TLS peer that closes without a `close_notify` alert makes the reader
     /// report `error.ReadFailed` with `error.UnexpectedEof` instead of a clean
     /// end (RFC 8446 §6.1). Any other read cause must surface unchanged. A
@@ -515,7 +516,9 @@ pub const Client = struct {
     fn responseEmpty(self: *const Client) bool {
         return switch (self.inner orelse return false) {
             .h1 => |*client| !client.response_started,
-            .h2 => |*client| !client.response_started,
+            .h2 => |*client| !client.response_started and
+                client.session.in_len == client.session.in_start and
+                client.net_start == client.net_end,
         };
     }
 
@@ -1153,6 +1156,46 @@ test "h2 stale retry is gated by response_started" {
     try testing.expect(!h2_client.response_started);
     try testing.expect(client.staleReuse(error.EndOfStream, null, null));
     h2_client.response_started = true;
+    try testing.expect(!client.staleReuse(error.EndOfStream, null, null));
+}
+
+test "a reused h2 connection does not retry after a partial trailing frame" {
+    // RFC 9113 §6.5: an empty server SETTINGS frame on stream 0.
+    // RFC 9113 §6.2: a HEADERS frame with END_HEADERS declares a two-byte
+    // field block but supplies only one byte. The session leaves it buffered
+    // at EOF, so the close is not an empty idle connection.
+    const server_bytes = [_]u8{
+        0,    0, 0, 0x4, 0,   0, 0, 0, 0,
+        0,    0, 2, 0x1, 0x4, 0, 0, 0, 1,
+        0x88,
+    };
+    var reader = Io.Reader.fixed(&server_bytes);
+    var out: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&out);
+    var client: Client = undefined;
+    try client.attached(&reader, &writer, .{
+        .protocol = .h2,
+        .common = .{ .allocator = testing.allocator },
+    });
+    defer client.deinit();
+    const h2_client = switch (client.inner.?) {
+        .h2 => |*inner| inner,
+        .h1 => return error.TestUnexpectedResult,
+    };
+
+    const body_writer = try h2_client.begin(.{
+        .method = .GET,
+        .scheme = .http,
+        .authority = "example.com",
+        .target = "/",
+    });
+    body_writer.close();
+    try testing.expectError(error.EndOfStream, h2_client.response());
+
+    // The incomplete HEADERS frame never produced an event, so this is the
+    // state responseEmpty must reject on buffered bytes alone.
+    h2_client.response_started = false;
+    try testing.expect(h2_client.session.in_len != h2_client.session.in_start);
     try testing.expect(!client.staleReuse(error.EndOfStream, null, null));
 }
 

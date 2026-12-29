@@ -60,8 +60,8 @@ pub const Client = struct {
     active: bool = false,
     /// The peer sent END_STREAM for the current response.
     remote_end: bool = false,
-    /// Any response byte arrived for the current exchange. Reset in `start`
-    /// so a stale retry cannot replay a request after peer frames.
+    /// An event that may answer the current exchange arrived. Reset in
+    /// `start` so a stale retry cannot replay a request after the response.
     response_started: bool = false,
     /// All response bytes have been delivered to the caller.
     body_eof: bool = false,
@@ -833,7 +833,7 @@ pub const Client = struct {
     fn nextEvent(self: *Client) !Event {
         while (true) {
             const event = try self.session.nextEvent(self.allocator);
-            if (event) |value| return value;
+            if (event) |value| return self.noteResponseEvent(value);
             try self.flushFrames();
 
             if (self.net_start < self.net_end) {
@@ -849,7 +849,7 @@ pub const Client = struct {
                     continue;
                 }
                 const next = try self.session.nextEvent(self.allocator);
-                if (next) |value| return value;
+                if (next) |value| return self.noteResponseEvent(value);
                 if (self.session.isClosed()) {
                     self.connection_poisoned = true;
                     return error.ConnectionClosed;
@@ -881,13 +881,42 @@ pub const Client = struct {
                 self.reader.toss(take);
                 self.net_start = 0;
                 self.net_end = take;
-                self.response_started = true;
                 continue;
             }
             self.net_start = 0;
             self.net_end = n;
-            self.response_started = true;
         }
+    }
+
+    /// Mark response evidence when a session event may answer the current
+    /// exchange. Frames for other streams and connection-level events that
+    /// precede the request leave an idle connection retryable.
+    fn noteResponseEvent(self: *Client, event: Event) Event {
+        switch (event) {
+            .response => |value| if (value.stream_id == self.stream_id) {
+                self.response_started = true;
+            },
+            .data => |value| if (value.stream_id == self.stream_id) {
+                self.response_started = true;
+            },
+            .trailers => |value| if (value.stream_id == self.stream_id) {
+                self.response_started = true;
+            },
+            .reset => |value| if (value.stream_id == self.stream_id) {
+                self.response_started = true;
+            },
+            .window_update => |value| if (value.stream_id == self.stream_id) {
+                self.response_started = true;
+            },
+            .goaway => |value| if (value.last_stream_id >= self.stream_id) {
+                // RFC 9113 §8.7: a GOAWAY whose last-stream-id is at or above
+                // this request's stream does not prove the peer skipped it,
+                // so the exchange is no longer safe to retry.
+                self.response_started = true;
+            },
+            .settings, .ping_ack, .connection_error, .request => {},
+        }
+        return event;
     }
 
     fn flushBytes(self: *Client) !void {
@@ -1368,6 +1397,178 @@ test "response_started resets in start and sets on response bytes" {
     var scratch: [16]u8 = undefined;
     try testing.expectEqual(@as(?usize, null), try readInto(response.body, &scratch));
     response.body.close();
+}
+
+test "response_started stays false after a complete PING frame" {
+    // RFC 9113 §6.5: an empty server SETTINGS frame on stream 0.
+    // RFC 9113 §6.7: a non-ACK PING on stream 0 carries 8 opaque octets and
+    // produces no event, so it is not response evidence.
+    const server_bytes = [_]u8{
+        0, 0, 0, 0x4, 0, 0, 0, 0, 0,
+        0, 0, 8, 0x6, 0, 0, 0, 0, 0,
+        1, 2, 3, 4,   5, 6, 7, 8,
+    };
+    var reader = Io.Reader.fixed(&server_bytes);
+    var out: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&out);
+    var client: Client = undefined;
+    try client.init(
+        &reader,
+        &writer,
+        .{ .allocator = testing.allocator },
+    );
+    defer client.deinit();
+
+    const body_writer = try client.begin(.{
+        .method = .GET,
+        .scheme = .http,
+        .authority = "example.com",
+        .target = "/",
+    });
+    body_writer.close();
+    try testing.expectError(error.EndOfStream, client.response());
+
+    try testing.expect(!client.response_started);
+    try testing.expectEqual(@as(usize, 0), client.session.in_len);
+    try testing.expectEqual(@as(usize, 0), client.session.in_start);
+    try testing.expectEqual(@as(usize, 0), client.net_start);
+    try testing.expectEqual(@as(usize, 0), client.net_end);
+}
+
+test "response_started stays false after a connection WINDOW_UPDATE" {
+    // RFC 9113 §6.5: an empty server SETTINGS frame on stream 0.
+    // RFC 9113 §6.9: a WINDOW_UPDATE on stream 0 changes only the connection
+    // send window, not the current stream.
+    const server_bytes = [_]u8{
+        0, 0, 0, 0x4, 0, 0, 0, 0, 0,
+        0, 0, 4, 0x8, 0, 0, 0, 0, 0,
+        0, 0, 0, 1,
+    };
+    var reader = Io.Reader.fixed(&server_bytes);
+    var out: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&out);
+    var client: Client = undefined;
+    try client.init(
+        &reader,
+        &writer,
+        .{ .allocator = testing.allocator },
+    );
+    defer client.deinit();
+
+    const body_writer = try client.begin(.{
+        .method = .GET,
+        .scheme = .http,
+        .authority = "example.com",
+        .target = "/",
+    });
+    body_writer.close();
+    try testing.expectError(error.EndOfStream, client.response());
+
+    try testing.expect(!client.response_started);
+}
+
+test "response_started treats a GOAWAY at or above the stream as response evidence" {
+    // RFC 9113 §6.5: an empty server SETTINGS frame on stream 0.
+    // RFC 9113 §6.8: a GOAWAY with last-stream-id 0x7fffffff and NO_ERROR
+    // leaves every open stream at or below the boundary.
+    // RFC 9113 §8.7: that boundary does not prove the request went
+    // unprocessed, so the exchange cannot be retried as an idle close.
+    const server_bytes = [_]u8{
+        0,    0,    0,    0x4,  0, 0, 0, 0, 0,
+        0,    0,    8,    0x7,  0, 0, 0, 0, 0,
+        0x7f, 0xff, 0xff, 0xff, 0, 0, 0, 0,
+    };
+    var reader = Io.Reader.fixed(&server_bytes);
+    var out: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&out);
+    var client: Client = undefined;
+    try client.init(
+        &reader,
+        &writer,
+        .{ .allocator = testing.allocator },
+    );
+    defer client.deinit();
+
+    const body_writer = try client.begin(.{
+        .method = .GET,
+        .scheme = .http,
+        .authority = "example.com",
+        .target = "/",
+    });
+    body_writer.close();
+    try testing.expectError(error.EndOfStream, client.response());
+
+    try testing.expect(client.response_started);
+}
+
+test "response_started becomes true for a current-stream WINDOW_UPDATE" {
+    // RFC 9113 §6.5: an empty server SETTINGS frame on stream 0.
+    // RFC 9113 §6.9: a WINDOW_UPDATE on stream 1 targets the current request.
+    const server_bytes = [_]u8{
+        0, 0, 0, 0x4, 0, 0, 0, 0, 0,
+        0, 0, 4, 0x8, 0, 0, 0, 0, 1,
+        0, 0, 0, 1,
+    };
+    var reader = Io.Reader.fixed(&server_bytes);
+    var out: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&out);
+    var client: Client = undefined;
+    try client.init(
+        &reader,
+        &writer,
+        .{ .allocator = testing.allocator },
+    );
+    defer client.deinit();
+
+    const body_writer = try client.begin(.{
+        .method = .GET,
+        .scheme = .http,
+        .authority = "example.com",
+        .target = "/",
+    });
+    try testing.expectEqual(@as(u31, 1), client.stream_id);
+    body_writer.close();
+    try testing.expectError(error.EndOfStream, client.response());
+
+    try testing.expect(client.response_started);
+}
+
+test "response_started leaves a partial trailing HEADERS frame buffered" {
+    // RFC 9113 §6.5: an empty server SETTINGS frame on stream 0.
+    // RFC 9113 §6.2: a HEADERS frame with END_HEADERS declares a two-byte
+    // field block but supplies only one byte. The session keeps the partial
+    // frame buffered when the reader reaches EOF.
+    const server_bytes = [_]u8{
+        0,    0, 0, 0x4, 0,   0, 0, 0, 0,
+        0,    0, 2, 0x1, 0x4, 0, 0, 0, 1,
+        0x88,
+    };
+    var reader = Io.Reader.fixed(&server_bytes);
+    var out: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&out);
+    var client: Client = undefined;
+    try client.init(
+        &reader,
+        &writer,
+        .{ .allocator = testing.allocator },
+    );
+    defer client.deinit();
+
+    const body_writer = try client.begin(.{
+        .method = .GET,
+        .scheme = .http,
+        .authority = "example.com",
+        .target = "/",
+    });
+    body_writer.close();
+    try testing.expectError(error.EndOfStream, client.response());
+
+    try testing.expectEqual(@as(usize, 10), client.session.in_len);
+    try testing.expectEqual(@as(usize, 0), client.session.in_start);
+    try testing.expect(client.session.in_len != client.session.in_start);
+    try testing.expectEqual(@as(usize, 0), client.net_start);
+    try testing.expectEqual(@as(usize, 0), client.net_end);
+    try testing.expect(!client.response_started);
 }
 
 test "a no-body response can be followed by another request" {
