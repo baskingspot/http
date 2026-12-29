@@ -518,7 +518,8 @@ pub const Client = struct {
             .h1 => |*client| !client.response_started,
             .h2 => |*client| !client.response_started and
                 client.session.in_len == client.session.in_start and
-                client.net_start == client.net_end,
+                client.net_start == client.net_end and
+                !client.session.block.isAssembling(),
         };
     }
 
@@ -1196,6 +1197,95 @@ test "a reused h2 connection does not retry after a partial trailing frame" {
     // state responseEmpty must reject on buffered bytes alone.
     h2_client.response_started = false;
     try testing.expect(h2_client.session.in_len != h2_client.session.in_start);
+    try testing.expect(!client.staleReuse(error.EndOfStream, null, null));
+}
+
+test "a reused h2 connection does not retry after a complete HEADERS frame without END_HEADERS" {
+    // RFC 9113 §6.5: an empty server SETTINGS frame on stream 0.
+    // RFC 9113 §6.2: a HEADERS frame without END_HEADERS opens the field block
+    // on the current stream. Its 0x88 payload is the indexed HPACK static-table
+    // entry 8 (:status: 200). The session consumes the complete frame into the
+    // block assembler, produces no event, and leaves no frame bytes buffered.
+    const server_bytes = [_]u8{
+        0,    0, 0, 0x4, 0, 0, 0, 0, 0,
+        0,    0, 1, 0x1, 0, 0, 0, 0, 1,
+        0x88,
+    };
+    var reader = Io.Reader.fixed(&server_bytes);
+    var out: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&out);
+    var client: Client = undefined;
+    try client.attached(&reader, &writer, .{
+        .protocol = .h2,
+        .common = .{ .allocator = testing.allocator },
+    });
+    defer client.deinit();
+    const h2_client = switch (client.inner.?) {
+        .h2 => |*inner| inner,
+        .h1 => return error.TestUnexpectedResult,
+    };
+
+    const body_writer = try h2_client.begin(.{
+        .method = .GET,
+        .scheme = .http,
+        .authority = "example.com",
+        .target = "/",
+    });
+    body_writer.close();
+    try testing.expectError(error.EndOfStream, h2_client.response());
+
+    try testing.expect(!h2_client.response_started);
+    try testing.expectEqual(@as(usize, 0), h2_client.session.in_start);
+    try testing.expectEqual(@as(usize, 0), h2_client.session.in_len);
+    try testing.expectEqual(@as(usize, 0), h2_client.net_start);
+    try testing.expectEqual(@as(usize, 0), h2_client.net_end);
+    try testing.expect(h2_client.session.block.isAssembling());
+    try testing.expect(!client.staleReuse(error.EndOfStream, null, null));
+}
+
+test "a reused h2 connection does not retry after HEADERS and CONTINUATION without END_HEADERS" {
+    // RFC 9113 §6.5: an empty server SETTINGS frame on stream 0.
+    // RFC 9113 §6.2 and §6.10: a HEADERS frame without END_HEADERS opens the
+    // field block, and the CONTINUATION without END_HEADERS that immediately
+    // follows keeps it open. Both 0x88 payloads are the indexed HPACK
+    // static-table entry 8 (:status: 200). The session consumes both complete
+    // frames into the block assembler, produces no event, and leaves no frame
+    // bytes buffered.
+    const server_bytes = [_]u8{
+        0,    0,    0, 0x4, 0,   0, 0, 0, 0,
+        0,    0,    1, 0x1, 0,   0, 0, 0, 1,
+        0x88, 0,    0, 1,   0x9, 0, 0, 0, 0,
+        1,    0x88,
+    };
+    var reader = Io.Reader.fixed(&server_bytes);
+    var out: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&out);
+    var client: Client = undefined;
+    try client.attached(&reader, &writer, .{
+        .protocol = .h2,
+        .common = .{ .allocator = testing.allocator },
+    });
+    defer client.deinit();
+    const h2_client = switch (client.inner.?) {
+        .h2 => |*inner| inner,
+        .h1 => return error.TestUnexpectedResult,
+    };
+
+    const body_writer = try h2_client.begin(.{
+        .method = .GET,
+        .scheme = .http,
+        .authority = "example.com",
+        .target = "/",
+    });
+    body_writer.close();
+    try testing.expectError(error.EndOfStream, h2_client.response());
+
+    try testing.expect(!h2_client.response_started);
+    try testing.expectEqual(@as(usize, 0), h2_client.session.in_start);
+    try testing.expectEqual(@as(usize, 0), h2_client.session.in_len);
+    try testing.expectEqual(@as(usize, 0), h2_client.net_start);
+    try testing.expectEqual(@as(usize, 0), h2_client.net_end);
+    try testing.expect(h2_client.session.block.isAssembling());
     try testing.expect(!client.staleReuse(error.EndOfStream, null, null));
 }
 
