@@ -446,7 +446,11 @@ pub const Client = struct {
             return self.exchange(url, options) catch |err| {
                 // An idle connection can be closed by the peer between
                 // requests, so one fresh dial is safe for a stale close.
-                if (!self.staleReuse(err, connection.readCause(), connection.writeCause())) return err;
+                if (!self.staleReuse(
+                    err,
+                    connection.readCause(),
+                    connection.writeCause(),
+                )) return err;
                 self.closeConnection();
                 return self.dialAndSend(url, options, deadline);
             };
