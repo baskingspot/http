@@ -60,6 +60,9 @@ pub const Client = struct {
     active: bool = false,
     /// The peer sent END_STREAM for the current response.
     remote_end: bool = false,
+    /// Any response byte arrived for the current exchange. Reset in `start`
+    /// so a stale retry cannot replay a request after peer frames.
+    response_started: bool = false,
     /// All response bytes have been delivered to the caller.
     body_eof: bool = false,
     /// A reset was queued by `close`.
@@ -363,6 +366,7 @@ pub const Client = struct {
         if (value.authority.len == 0) return error.InvalidAuthority;
         self.request_state = .idle;
         _ = self.arena.reset(.free_all);
+        self.response_started = false;
         self.early_head = null;
         self.response_taken = false;
         self.request_closed = false;
@@ -877,10 +881,12 @@ pub const Client = struct {
                 self.reader.toss(take);
                 self.net_start = 0;
                 self.net_end = take;
+                self.response_started = true;
                 continue;
             }
             self.net_start = 0;
             self.net_end = n;
+            self.response_started = true;
         }
     }
 
@@ -1326,6 +1332,42 @@ test "connection poison is separate from request commit" {
         .authority = "example.com",
         .target = "/",
     }));
+}
+
+test "response_started resets in start and sets on response bytes" {
+    var harness: Harness = undefined;
+    try harness.init("");
+    defer harness.deinit();
+
+    const stream = try harness.connect();
+    defer stream.close(harness.io);
+
+    var reader = stream.reader(harness.io, &.{});
+    var write_buffer: [4096]u8 = undefined;
+    var writer = stream.writer(harness.io, &write_buffer);
+
+    var client: Client = undefined;
+    try client.init(
+        &reader.interface,
+        &writer.interface,
+        .{ .allocator = testing.allocator },
+    );
+    defer client.deinit();
+
+    try testing.expect(!client.response_started);
+    const body_writer = try client.begin(.{
+        .method = .GET,
+        .scheme = .http,
+        .authority = "example.com",
+        .target = "/",
+    });
+    try testing.expect(!client.response_started);
+    body_writer.close();
+    const response = try client.response();
+    try testing.expect(client.response_started);
+    var scratch: [16]u8 = undefined;
+    try testing.expectEqual(@as(?usize, null), try readInto(response.body, &scratch));
+    response.body.close();
 }
 
 test "a no-body response can be followed by another request" {

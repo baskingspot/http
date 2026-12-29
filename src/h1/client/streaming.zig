@@ -54,6 +54,9 @@ pub const Client = struct {
     /// Whether the peer said the connection survives this response
     /// (RFC 9112 §9.3). Set from the head, read by `reusable`.
     persistent: bool,
+    /// Whether any response byte arrived for the current exchange. A 1xx
+    /// head still counts, so a retry cannot replay the request after it.
+    response_started: bool,
     active: bool,
     body_eof: bool,
     body_outcome: ?Outcome,
@@ -88,6 +91,7 @@ pub const Client = struct {
             .max_headers = config.max_headers,
             .read_cause = config.read_cause,
             .persistent = false,
+            .response_started = false,
             .active = false,
             .body_eof = false,
             .body_outcome = null,
@@ -121,6 +125,7 @@ pub const Client = struct {
 
         _ = self.arena.reset(.free_all);
         self.persistent = false;
+        self.response_started = false;
         self.body_eof = false;
         self.body_outcome = null;
         self.pending = &.{};
@@ -150,6 +155,7 @@ pub const Client = struct {
 
         _ = self.arena.reset(.free_all);
         self.persistent = false;
+        self.response_started = false;
         self.body_eof = false;
         self.body_outcome = null;
         self.pending = &.{};
@@ -275,7 +281,10 @@ pub const Client = struct {
             error.EndOfStream => 0,
             else => return err,
         };
-        if (n != 0) return self.conn.received(n);
+        if (n != 0) {
+            self.response_started = true;
+            return self.conn.received(n);
+        }
 
         // A buffered reader can fill its own buffer and return 0. That is not
         // EOF; move those bytes into the connection buffer.
@@ -284,6 +293,7 @@ pub const Client = struct {
         const take = @min(buffered.len, dst.len);
         @memcpy(dst[0..take], buffered[0..take]);
         self.reader.toss(take);
+        self.response_started = true;
         return self.conn.received(take);
     }
 

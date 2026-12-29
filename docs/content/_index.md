@@ -858,7 +858,8 @@ port, and proxy reuses it when the previous body finished cleanly and the peer d
 send `Connection: close`; otherwise the old connection is closed and a new one
 dialed. So close the body before the next call, and the second request to a
 host pays no TCP or TLS handshake. A reused connection the peer has since
-closed is retried once on a fresh dial.
+closed is retried once on a fresh dial. The retry requires no new response
+bytes on either adapter. It never applies to a request with `body_reader`.
 
 `http.client.Client` is the same client without TLS: it reaches `http` URLs and
 reports `error.TlsUnsupported` for `https`. `Options.plain` configures the

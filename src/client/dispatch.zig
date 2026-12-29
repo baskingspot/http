@@ -444,6 +444,9 @@ pub const Client = struct {
             try connection.setDeadline(deadline);
             connection.setCancel(options.progress);
             return self.exchange(url, options) catch |err| {
+                // A streamed body is spent once the exchange starts, so a
+                // retry could send an empty or truncated body.
+                if (options.body_reader != null) return err;
                 // An idle connection can be closed by the peer between
                 // requests, so one fresh dial is safe for a stale close.
                 if (!self.staleReuse(
@@ -463,14 +466,15 @@ pub const Client = struct {
     /// Whether a failed exchange on a reused connection is the peer closing an
     /// idle connection, so one fresh dial is safe.
     ///
+    /// A retry replays the request, so it applies only before any response
+    /// bytes arrive. A 1xx head, a partial head, or a peer frame is a response
+    /// that must surface unchanged. Both adapters track response bytes per
+    /// exchange, so an idle h2 clean EOF still retries until a frame arrives.
     /// A TLS peer that closes without a `close_notify` alert makes the reader
     /// report `error.ReadFailed` with `error.UnexpectedEof` instead of a clean
-    /// end (RFC 8446 §6.1). On a reused h1 connection that failure is a stale
-    /// connection only when no response-head bytes arrived; a partial head is
-    /// a truncated response and must surface unchanged. h2 has no equivalent
-    /// empty-head evidence, so this retry does not apply there. Any other read
-    /// cause must surface unchanged. A write to a peer that already closed
-    /// fails with `error.WriteFailed` caused by a broken pipe or reset, or the
+    /// end (RFC 8446 §6.1). Any other read cause must surface unchanged. A
+    /// write to a peer that already closed fails with `error.WriteFailed`
+    /// caused by a broken pipe, reset, or unconnected socket, or the
     /// underlying error directly from a connector that does not wrap it.
     fn staleReuse(
         self: *const Client,
@@ -478,27 +482,33 @@ pub const Client = struct {
         read_cause: ?anyerror,
         write_cause: ?anyerror,
     ) bool {
+        if (!self.responseEmpty()) return false;
         return switch (err) {
             error.EndOfStream => true,
             error.ReadFailed => if (read_cause) |cause|
-                cause == error.UnexpectedEof and self.h1HeadEmpty()
+                cause == error.UnexpectedEof
             else
                 false,
             error.WriteFailed => if (write_cause) |cause|
-                cause == error.BrokenPipe or cause == error.ConnectionResetByPeer
+                cause == error.BrokenPipe or
+                    cause == error.ConnectionResetByPeer or
+                    cause == error.SocketUnconnected
             else
                 false,
-            error.BrokenPipe, error.ConnectionResetByPeer => true,
+            error.BrokenPipe,
+            error.ConnectionResetByPeer,
+            error.SocketUnconnected,
+            => true,
             else => false,
         };
     }
 
-    /// True when the h1 adapter received no bytes of the response head. A
-    /// partial head is a truncated response, not an idle close.
-    fn h1HeadEmpty(self: *const Client) bool {
+    /// True when the adapter received no response bytes for the current
+    /// exchange. A partial head or a 1xx head is a response, not an idle close.
+    fn responseEmpty(self: *const Client) bool {
         return switch (self.inner orelse return false) {
-            .h1 => |*client| client.conn.used == 0,
-            .h2 => false,
+            .h1 => |*client| !client.response_started,
+            .h2 => |*client| !client.response_started,
         };
     }
 
@@ -791,6 +801,8 @@ const RetryFake = struct {
     const Failure = union(enum) {
         read: anyerror,
         write: anyerror,
+        /// A clean transport end of stream, as a TCP close reports.
+        eof,
     };
 
     const Connection = struct {
@@ -847,19 +859,25 @@ const RetryFake = struct {
             const response = self.server.response;
             if (self.offset == response.len) {
                 if (self.index == 0) {
-                    if (self.server.failure) |failure| switch (failure) {
-                        .read => |cause| {
-                            if (self.server.partial) |partial| {
-                                if (self.partial_offset < partial.len) {
-                                    return fill(partial, &self.partial_offset, data);
-                                }
+                    if (self.server.failure) |failure| {
+                        if (self.server.partial) |partial| {
+                            if (self.partial_offset < partial.len) {
+                                return fill(partial, &self.partial_offset, data);
                             }
-                            self.read_cause = cause;
-                            self.server.stale_failed = true;
-                            return error.ReadFailed;
-                        },
-                        .write => return error.EndOfStream,
-                    };
+                        }
+                        switch (failure) {
+                            .read => |cause| {
+                                self.read_cause = cause;
+                                self.server.stale_failed = true;
+                                return error.ReadFailed;
+                            },
+                            .write => return error.EndOfStream,
+                            .eof => {
+                                self.server.stale_failed = true;
+                                return error.EndOfStream;
+                            },
+                        }
+                    }
                 }
                 return error.EndOfStream;
             }
@@ -888,7 +906,7 @@ const RetryFake = struct {
                         self.server.stale_failed = true;
                         return error.WriteFailed;
                     },
-                    .read => {},
+                    .read, .eof => {},
                 };
             }
             w.end = 0;
@@ -1002,8 +1020,69 @@ test "a reused h1 connection does not retry an unexpected TLS EOF after a partia
     try testing.expectEqual(@as(?anyerror, error.UnexpectedEof), client.readCause());
 }
 
+test "a reused h1 connection does not retry an unexpected TLS EOF after a complete 1xx head" {
+    // RFC 9110 §15.2: a 1xx response is an interim head, and its bytes are
+    // already response bytes. The next failure must surface.
+    var fake: RetryFake = .{
+        .failure = .{ .read = error.UnexpectedEof },
+        .partial = "HTTP/1.1 100 Continue\r\n\r\n",
+    };
+    var client: Client = undefined;
+    try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
+    defer client.deinit();
+    const url: Url = try .parse(testing.allocator, "https://example.com/");
+    defer url.deinit(testing.allocator);
+
+    {
+        var response = try client.send(url, .{ .method = .GET });
+        const body = try response.readBody(testing.allocator, .limited(16));
+        defer testing.allocator.free(body);
+        try testing.expectEqualStrings("ok", body);
+        response.body.close();
+    }
+    try testing.expectError(error.ReadFailed, client.send(url, .{
+        .method = .POST,
+        .body = "payload",
+    }));
+    try testing.expectEqual(@as(usize, 1), fake.dials);
+    try testing.expect(fake.stale_failed);
+    try testing.expectEqual(@as(?anyerror, error.UnexpectedEof), client.readCause());
+}
+
+test "a reused h1 connection does not retry a clean EndOfStream after a complete 1xx head" {
+    // RFC 9110 §15.2: a clean close after an interim head follows response
+    // bytes, so the exchange is not an empty connection.
+    var fake: RetryFake = .{
+        .failure = .eof,
+        .partial = "HTTP/1.1 100 Continue\r\n\r\n",
+    };
+    var client: Client = undefined;
+    try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
+    defer client.deinit();
+    const url: Url = try .parse(testing.allocator, "https://example.com/");
+    defer url.deinit(testing.allocator);
+
+    {
+        var response = try client.send(url, .{ .method = .GET });
+        const body = try response.readBody(testing.allocator, .limited(16));
+        defer testing.allocator.free(body);
+        try testing.expectEqualStrings("ok", body);
+        response.body.close();
+    }
+    try testing.expectError(error.EndOfStream, client.send(url, .{
+        .method = .POST,
+        .body = "payload",
+    }));
+    try testing.expectEqual(@as(usize, 1), fake.dials);
+    try testing.expect(fake.stale_failed);
+}
+
 test "a reused connection retries a write-side stale peer close" {
-    for ([_]anyerror{ error.BrokenPipe, error.ConnectionResetByPeer }) |cause| {
+    for ([_]anyerror{
+        error.BrokenPipe,
+        error.ConnectionResetByPeer,
+        error.SocketUnconnected,
+    }) |cause| {
         var fake: RetryFake = .{ .failure = .{ .write = cause } };
         var client: Client = undefined;
         try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
@@ -1023,6 +1102,51 @@ test "a reused connection retries a write-side stale peer close" {
         try testing.expect(fake.stale_failed);
         try testing.expect(fake.stale_released);
     }
+}
+
+test "a reused connection does not retry a body_reader after a stale write close" {
+    var fake: RetryFake = .{ .failure = .{ .write = error.BrokenPipe } };
+    var client: Client = undefined;
+    try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
+    defer client.deinit();
+    const url: Url = try .parse(testing.allocator, "https://example.com/");
+    defer url.deinit(testing.allocator);
+
+    {
+        var response = try client.send(url, .{ .method = .GET });
+        const body = try response.readBody(testing.allocator, .limited(16));
+        defer testing.allocator.free(body);
+        try testing.expectEqualStrings("ok", body);
+        response.body.close();
+    }
+    var body_reader: Io.Reader = .fixed("payload");
+    try testing.expectError(error.WriteFailed, client.send(url, .{
+        .method = .POST,
+        .body_reader = &body_reader,
+    }));
+    try testing.expectEqual(@as(usize, 1), fake.dials);
+    try testing.expect(fake.stale_failed);
+}
+
+test "h2 stale retry is gated by response_started" {
+    var reader = Io.Reader.failing;
+    var out: [4096]u8 = undefined;
+    var writer = Io.Writer.fixed(&out);
+    var client: Client = undefined;
+    try client.attached(&reader, &writer, .{
+        .protocol = .h2,
+        .common = .{ .allocator = testing.allocator },
+    });
+    defer client.deinit();
+    const h2_client = switch (client.inner.?) {
+        .h2 => |*inner| inner,
+        .h1 => return error.TestUnexpectedResult,
+    };
+
+    try testing.expect(!h2_client.response_started);
+    try testing.expect(client.staleReuse(error.EndOfStream, null, null));
+    h2_client.response_started = true;
+    try testing.expect(!client.staleReuse(error.EndOfStream, null, null));
 }
 
 test "a reused connection does not retry an unrelated ReadFailed cause" {

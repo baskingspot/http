@@ -23,10 +23,12 @@ All notable changes to http are recorded here. The format follows
 ### Fixed
 
 - `Client.send` retries a reused connection once on a fresh dial when an idle
-  peer closed it, including a TLS peer that skipped `close_notify` and left
-  `error.ReadFailed` with `error.UnexpectedEof` on `readCause`, or a write that
-  failed with `error.WriteFailed` caused by `error.BrokenPipe` or
-  `error.ConnectionResetByPeer`. Other read causes still fail without a retry.
+  peer closed it. This retry covers a TLS peer that skipped `close_notify` and
+  left `error.ReadFailed` with `error.UnexpectedEof` on `readCause`, and a
+  write that failed with `error.WriteFailed` caused by `error.BrokenPipe`,
+  `error.ConnectionResetByPeer`, or `error.SocketUnconnected`. The retry
+  requires no new response bytes on either adapter. It never applies to a
+  request with `body_reader`. Other read causes fail without a retry.
 
 ## [0.9.1] - 2026-12-28
 
