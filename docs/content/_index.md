@@ -43,9 +43,9 @@ const http = b.dependency("http", .{ .target = target, .optimize = optimize });
 exe.root_module.addImport("http", http.module("http"));
 ```
 
-`http` builds with Zig 0.17. TLS is `http.tls`, the TLS readiness engines and
-client over `baskingspot/tls`; the h1 and h2 engines import no TLS. The crypto
-backend defaults to tls's native path and links no libcrypto.
+TLS is `http.tls`, the TLS readiness engines and client over `baskingspot/tls`;
+the h1 and h2 engines import no TLS. The crypto backend defaults to tls's
+native path and links no libcrypto. `http` builds with Zig 0.17.
 
 ## Import it
 
