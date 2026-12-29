@@ -16,6 +16,14 @@ All notable changes to http are recorded here. The format follows
   `http.tls.Bundle`. Pass `.trust = .{ .bundle = &bundle }` to share it between
   clients. The bundle must outlive every client that borrows it.
 
+### Fixed
+
+- `Client.send` retries a reused connection once on a fresh dial when an idle
+  peer closed it, including a TLS peer that skipped `close_notify` and left
+  `error.ReadFailed` with `error.UnexpectedEof` on `readCause`, or a write that
+  failed with `error.WriteFailed` caused by `error.BrokenPipe` or
+  `error.ConnectionResetByPeer`. Other read causes still fail without a retry.
+
 ## [0.9.1] - 2026-12-28
 
 ### Changed

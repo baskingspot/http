@@ -432,8 +432,8 @@ pub const Client = struct {
             connection.setCancel(options.progress);
             return self.exchange(url, options) catch |err| {
                 // An idle connection can be closed by the peer between
-                // requests. Nothing was received, so one fresh dial is safe.
-                if (err != error.EndOfStream) return err;
+                // requests, so one fresh dial is safe for a stale close.
+                if (!self.staleReuse(err, connection.readCause(), connection.writeCause())) return err;
                 self.closeConnection();
                 return self.dialAndSend(url, options, deadline);
             };
@@ -441,6 +441,48 @@ pub const Client = struct {
 
         self.closeConnection();
         return self.dialAndSend(url, options, deadline);
+    }
+
+    /// Whether a failed exchange on a reused connection is the peer closing an
+    /// idle connection, so one fresh dial is safe.
+    ///
+    /// A TLS peer that closes without a `close_notify` alert makes the reader
+    /// report `error.ReadFailed` with `error.UnexpectedEof` instead of a clean
+    /// end (RFC 8446 §6.1). On a reused h1 connection that failure is a stale
+    /// connection only when no response-head bytes arrived; a partial head is
+    /// a truncated response and must surface unchanged. h2 has no equivalent
+    /// empty-head evidence, so this retry does not apply there. Any other read
+    /// cause must surface unchanged. A write to a peer that already closed
+    /// fails with `error.WriteFailed` caused by a broken pipe or reset, or the
+    /// underlying error directly from a connector that does not wrap it.
+    fn staleReuse(
+        self: *const Client,
+        err: anyerror,
+        read_cause: ?anyerror,
+        write_cause: ?anyerror,
+    ) bool {
+        return switch (err) {
+            error.EndOfStream => true,
+            error.ReadFailed => if (read_cause) |cause|
+                cause == error.UnexpectedEof and self.h1HeadEmpty()
+            else
+                false,
+            error.WriteFailed => if (write_cause) |cause|
+                cause == error.BrokenPipe or cause == error.ConnectionResetByPeer
+            else
+                false,
+            error.BrokenPipe, error.ConnectionResetByPeer => true,
+            else => false,
+        };
+    }
+
+    /// True when the h1 adapter received no bytes of the response head. A
+    /// partial head is a truncated response, not an idle close.
+    fn h1HeadEmpty(self: *const Client) bool {
+        return switch (self.inner orelse return false) {
+            .h1 => |*client| client.conn.used == 0,
+            .h2 => false,
+        };
     }
 
     fn dialAndSend(
@@ -723,4 +765,268 @@ test "a client that only attached a socket has no URL entry point" {
     });
     defer client.deinit();
     try testing.expectError(error.NotDialing, client.get("http://127.0.0.1:1/"));
+}
+
+/// A fake TLS connector for the reused-connection retry tests. It hands out two
+/// h1 connections: the first answers one request and then fails the next
+/// exchange with `failure`, and the second answers normally.
+const RetryFake = struct {
+    const Failure = union(enum) {
+        read: anyerror,
+        write: anyerror,
+    };
+
+    const Connection = struct {
+        server: *RetryFake = undefined,
+        index: usize = 0,
+        reader: Io.Reader = undefined,
+        writer: Io.Writer = undefined,
+        offset: usize = 0,
+        partial_offset: usize = 0,
+        read_cause: ?anyerror = null,
+        write_cause: ?anyerror = null,
+
+        fn release(ptr: *anyopaque) void {
+            const self: *Connection = @ptrCast(@alignCast(ptr));
+            if (self.index == 0) {
+                self.server.stale_released = true;
+            } else {
+                self.server.fresh_released = true;
+            }
+        }
+
+        fn setDeadline(
+            _: *anyopaque,
+            _: time.OptionalTimestamp,
+        ) error{DeadlineUnsupported}!void {}
+
+        fn readCause(ptr: *const anyopaque) ?anyerror {
+            const self: *const Connection = @ptrCast(@alignCast(ptr));
+            return self.read_cause;
+        }
+
+        fn writeCause(ptr: *const anyopaque) ?anyerror {
+            const self: *const Connection = @ptrCast(@alignCast(ptr));
+            return self.write_cause;
+        }
+
+        fn setCancel(_: *anyopaque, _: ?transport.Progress) void {}
+
+        /// Copy as much of `source` starting at `offset` as `data` holds.
+        fn fill(source: []const u8, offset: *usize, data: [][]u8) usize {
+            var copied: usize = 0;
+            for (data) |buffer| {
+                if (offset.* == source.len) break;
+                const take = @min(buffer.len, source.len - offset.*);
+                @memcpy(buffer[0..take], source[offset.*..][0..take]);
+                offset.* += take;
+                copied += take;
+            }
+            return copied;
+        }
+
+        fn readVec(erased: *Io.Reader, data: [][]u8) Io.Reader.Error!usize {
+            const self: *Connection = @fieldParentPtr("reader", erased);
+            const response = self.server.response;
+            if (self.offset == response.len) {
+                if (self.index == 0) {
+                    if (self.server.failure) |failure| switch (failure) {
+                        .read => |cause| {
+                            if (self.server.partial) |partial| {
+                                if (self.partial_offset < partial.len) {
+                                    return fill(partial, &self.partial_offset, data);
+                                }
+                            }
+                            self.read_cause = cause;
+                            self.server.stale_failed = true;
+                            return error.ReadFailed;
+                        },
+                        .write => return error.EndOfStream,
+                    };
+                }
+                return error.EndOfStream;
+            }
+            return fill(response, &self.offset, data);
+        }
+
+        fn stream(
+            erased: *Io.Reader,
+            w: *Io.Writer,
+            limit: Io.Limit,
+        ) Io.Reader.StreamError!usize {
+            const destination = limit.slice(try w.writableSliceGreedy(1));
+            if (destination.len == 0) return 0;
+            var buffers: [1][]u8 = .{destination};
+            const count = try readVec(erased, &buffers);
+            w.advance(count);
+            return count;
+        }
+
+        fn drain(w: *Io.Writer, data: []const []const u8, splat: usize) Io.Writer.Error!usize {
+            const self: *Connection = @fieldParentPtr("writer", w);
+            if (self.index == 0 and self.offset == self.server.response.len) {
+                if (self.server.failure) |failure| switch (failure) {
+                    .write => |cause| {
+                        self.write_cause = cause;
+                        self.server.stale_failed = true;
+                        return error.WriteFailed;
+                    },
+                    .read => {},
+                };
+            }
+            w.end = 0;
+            return Io.Writer.countSplat(data, splat);
+        }
+
+        const connection_vtable: transport.Connection.VTable = .{
+            .deinit = release,
+            .setDeadline = setDeadline,
+            .readCause = readCause,
+            .writeCause = writeCause,
+            .setCancel = setCancel,
+        };
+    };
+
+    response: []const u8 = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    /// Bytes the stale connection delivers before its read failure on the
+    /// reused exchange. Null sends no bytes first.
+    partial: ?[]const u8 = null,
+    failure: ?Failure = null,
+    dials: usize = 0,
+    stale_failed: bool = false,
+    stale_released: bool = false,
+    fresh_released: bool = false,
+    connections: [2]Connection = undefined,
+
+    const reader_vtable: Io.Reader.VTable = .{
+        .stream = Connection.stream,
+        .readVec = Connection.readVec,
+    };
+
+    const writer_vtable: Io.Writer.VTable = .{ .drain = Connection.drain };
+
+    fn connect(ptr: *anyopaque, _: transport.Context) anyerror!transport.Connection {
+        const self: *RetryFake = @ptrCast(@alignCast(ptr));
+        if (self.dials >= self.connections.len) return error.TooManyDials;
+        const connection = &self.connections[self.dials];
+        connection.* = .{
+            .server = self,
+            .index = self.dials,
+            .reader = .{ .vtable = &reader_vtable, .buffer = &.{}, .seek = 0, .end = 0 },
+            .writer = .{ .vtable = &writer_vtable, .buffer = &.{}, .end = 0 },
+        };
+        self.dials += 1;
+        return .{
+            .reader = &connection.reader,
+            .writer = &connection.writer,
+            .protocol = .h1,
+            .ptr = connection,
+            .vtable = &Connection.connection_vtable,
+        };
+    }
+
+    const connector_vtable: transport.Connector.VTable = .{ .connect = connect };
+
+    fn handle(self: *RetryFake) transport.Connector {
+        return .{ .ptr = self, .vtable = &connector_vtable };
+    }
+};
+
+test "a reused h1 connection retries an unexpected TLS EOF before the response head" {
+    // RFC 8446 §6.1: a TCP close without close_notify is a truncation, so the
+    // TLS reader reports ReadFailed with UnexpectedEof rather than EndOfStream.
+    var fake: RetryFake = .{ .failure = .{ .read = error.UnexpectedEof } };
+    var client: Client = undefined;
+    try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
+    defer client.deinit();
+    const url: Url = try .parse(testing.allocator, "https://example.com/");
+    defer url.deinit(testing.allocator);
+
+    for (0..2) |_| {
+        var response = try client.send(url, .{ .method = .GET });
+        try testing.expectEqual(@as(?Protocol, .h1), client.protocol());
+        try testing.expectEqual(@as(u16, 200), response.head.status.code());
+        const body = try response.readBody(testing.allocator, .limited(16));
+        defer testing.allocator.free(body);
+        try testing.expectEqualStrings("ok", body);
+        response.body.close();
+    }
+
+    try testing.expectEqual(@as(usize, 2), fake.dials);
+    try testing.expect(fake.stale_failed);
+    try testing.expect(fake.stale_released);
+    try testing.expect(!fake.fresh_released);
+}
+
+test "a reused h1 connection does not retry an unexpected TLS EOF after a partial response head" {
+    // RFC 8446 §6.1: the TLS reader reports a close without close_notify as
+    // ReadFailed/UnexpectedEof. Once response-head bytes arrived that is a
+    // truncated response, not an idle connection, so it must surface.
+    var fake: RetryFake = .{
+        .failure = .{ .read = error.UnexpectedEof },
+        .partial = "HTTP/1.1",
+    };
+    var client: Client = undefined;
+    try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
+    defer client.deinit();
+    const url: Url = try .parse(testing.allocator, "https://example.com/");
+    defer url.deinit(testing.allocator);
+
+    {
+        var response = try client.send(url, .{ .method = .GET });
+        const body = try response.readBody(testing.allocator, .limited(16));
+        defer testing.allocator.free(body);
+        try testing.expectEqualStrings("ok", body);
+        response.body.close();
+    }
+    try testing.expectError(error.ReadFailed, client.send(url, .{ .method = .GET }));
+    try testing.expectEqual(@as(usize, 1), fake.dials);
+    try testing.expect(fake.stale_failed);
+    try testing.expectEqual(@as(?anyerror, error.UnexpectedEof), client.readCause());
+}
+
+test "a reused connection retries a write-side stale peer close" {
+    for ([_]anyerror{ error.BrokenPipe, error.ConnectionResetByPeer }) |cause| {
+        var fake: RetryFake = .{ .failure = .{ .write = cause } };
+        var client: Client = undefined;
+        try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
+        defer client.deinit();
+        const url: Url = try .parse(testing.allocator, "https://example.com/");
+        defer url.deinit(testing.allocator);
+
+        for (0..2) |_| {
+            var response = try client.send(url, .{ .method = .GET });
+            const body = try response.readBody(testing.allocator, .limited(16));
+            defer testing.allocator.free(body);
+            try testing.expectEqualStrings("ok", body);
+            response.body.close();
+        }
+
+        try testing.expectEqual(@as(usize, 2), fake.dials);
+        try testing.expect(fake.stale_failed);
+        try testing.expect(fake.stale_released);
+    }
+}
+
+test "a reused connection does not retry an unrelated ReadFailed cause" {
+    for ([_]anyerror{ error.TimedOut, error.Canceled }) |cause| {
+        var fake: RetryFake = .{ .failure = .{ .read = cause } };
+        var client: Client = undefined;
+        try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
+        defer client.deinit();
+        const url: Url = try .parse(testing.allocator, "https://example.com/");
+        defer url.deinit(testing.allocator);
+
+        {
+            var response = try client.send(url, .{ .method = .GET });
+            const body = try response.readBody(testing.allocator, .limited(16));
+            defer testing.allocator.free(body);
+            try testing.expectEqualStrings("ok", body);
+            response.body.close();
+        }
+        try testing.expectError(error.ReadFailed, client.send(url, .{ .method = .GET }));
+        try testing.expectEqual(@as(usize, 1), fake.dials);
+        try testing.expect(fake.stale_failed);
+        try testing.expectEqual(@as(?anyerror, cause), client.readCause());
+    }
 }
