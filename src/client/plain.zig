@@ -1494,6 +1494,62 @@ test "a 302 chain follows relative Locations and reports the final URL" {
     try testing.expect(mem.find(u8, wire, "GET /first/final?q=1 HTTP/1.1") != null);
 }
 
+test "a request URL borrowed from the previous final_url survives a redirect" {
+    var fixture: KeepAlive = undefined;
+    try fixture.init("", 1);
+    fixture.responses = &.{
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        "HTTP/1.1 302 Found\r\nLocation: /second\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+    };
+    defer fixture.deinit();
+
+    var text: [64]u8 = undefined;
+    const url_text = try mem.print(
+        &text,
+        "http://127.0.0.1:{d}/first",
+        .{fixture.address.getPort()},
+    );
+
+    const client = try dispatch.Client.create(testing.allocator, testing.io, .{});
+    defer client.destroy();
+
+    var first = try client.get(url_text);
+    try testing.expectEqual(@as(u16, 200), first.head.status.code());
+    const previous = first.final_url.?;
+    const first_body = try first.readBody(testing.allocator, .limited(16));
+    defer testing.allocator.free(first_body);
+    try testing.expectEqualStrings("ok", first_body);
+    first.body.close();
+
+    var second = try client.get(previous);
+    defer second.body.close();
+    try testing.expectEqual(@as(u16, 200), second.head.status.code());
+
+    var expected: [64]u8 = undefined;
+    try testing.expectEqualStrings(
+        try mem.print(
+            &expected,
+            "http://127.0.0.1:{d}/second",
+            .{fixture.address.getPort()},
+        ),
+        second.final_url.?,
+    );
+
+    var host: [64]u8 = undefined;
+    const expected_host = try mem.print(
+        &host,
+        "Host: 127.0.0.1:{d}\r\n",
+        .{fixture.address.getPort()},
+    );
+    try testing.expectEqual(@as(usize, 1), fixture.accepted);
+    try testing.expectEqual(@as(usize, 3), fixture.requests);
+    const wire = fixture.captured[0..fixture.captured_len];
+    try testing.expectEqual(@as(usize, 2), mem.count(u8, wire, "GET /first HTTP/1.1\r\n"));
+    try testing.expectEqual(@as(usize, 1), mem.count(u8, wire, "GET /second HTTP/1.1\r\n"));
+    try testing.expectEqual(@as(usize, 3), mem.count(u8, wire, expected_host));
+}
+
 test "follow_redirects=false exposes the initial absolute URL after body.close" {
     var fixture: KeepAlive = undefined;
     try fixture.init("", 1);

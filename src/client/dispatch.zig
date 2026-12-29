@@ -333,6 +333,11 @@ pub const Client = struct {
     /// `readCause`. The connection is closed by then, so the causes are kept
     /// for exactly this check.
     pub fn send(self: *Client, url: Url, options: RequestOptions) !Response {
+        // `url` may borrow the previous final URL, so keep that buffer alive
+        // through the whole call, including redirect resolution.
+        const previous = self.final_url;
+        self.final_url = null;
+        defer if (previous) |old| self.allocator.free(old);
         var attempt = options;
         var current = url;
         var hops: u8 = 0;
@@ -345,11 +350,13 @@ pub const Client = struct {
         defer if (filtered) |headers| self.allocator.free(headers);
 
         while (true) {
-            if (self.final_url) |previous| self.allocator.free(previous);
-            self.final_url = null;
-            self.final_url = try self.allocator.print("{s}://{s}{s}", .{
+            // Allocate before freeing the prior one so an allocation failure
+            // leaves any current value owned by the client.
+            const final_url = try self.allocator.print("{s}://{s}{s}", .{
                 current.scheme.token(), current.authority, current.target,
             });
+            if (self.final_url) |old| self.allocator.free(old);
+            self.final_url = final_url;
             attempt.headers = if (filtered) |headers| headers else options.headers;
             var response = try self.sendOnce(current, attempt);
             response.final_url = self.final_url;
