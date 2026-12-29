@@ -1103,6 +1103,7 @@ test "the connector carries a request and a streaming body" {
         .target = url.target,
     });
     defer response.body.close();
+    try testing.expect(response.final_url == null);
 
     var got: [8]u8 = undefined;
     var writer: Io.Writer = .fixed(&got);
@@ -1449,11 +1450,12 @@ test "Client.create returns a heap client and readBody collects the body" {
     try testing.expectEqualStrings("hello", bytes);
 }
 
-test "a 302 is followed to a relative Location with GET" {
+test "a 302 chain follows relative Locations and reports the final URL" {
     var fixture: KeepAlive = undefined;
     try fixture.init("", 1);
     fixture.responses = &.{
-        "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 302 Found\r\nLocation: /first/page\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 302 Found\r\nLocation: final?q=1\r\nContent-Length: 0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
     };
     defer fixture.deinit();
@@ -1476,11 +1478,49 @@ test "a 302 is followed to a relative Location with GET" {
     defer testing.allocator.free(body);
     try testing.expectEqualStrings("ok", body);
 
-    // One connection carried both requests, and the second was a GET /next.
+    var final: [64]u8 = undefined;
+    const expected = try mem.print(
+        &final,
+        "http://127.0.0.1:{d}/first/final?q=1",
+        .{fixture.address.getPort()},
+    );
+    try testing.expectEqualStrings(expected, response.final_url.?);
+
+    // One connection carried all requests, and the last was GET /first/final?q=1.
     try testing.expectEqual(@as(usize, 1), fixture.accepted);
-    try testing.expectEqual(@as(usize, 2), fixture.requests);
+    try testing.expectEqual(@as(usize, 3), fixture.requests);
     const wire = fixture.captured[0..fixture.captured_len];
-    try testing.expect(mem.find(u8, wire, "GET /next") != null);
+    try testing.expect(mem.find(u8, wire, "GET /first/page HTTP/1.1") != null);
+    try testing.expect(mem.find(u8, wire, "GET /first/final?q=1 HTTP/1.1") != null);
+}
+
+test "follow_redirects=false exposes the initial absolute URL after body.close" {
+    var fixture: KeepAlive = undefined;
+    try fixture.init("", 1);
+    fixture.responses = &.{
+        "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n",
+    };
+    defer fixture.deinit();
+
+    var text: [64]u8 = undefined;
+    const url_text = try mem.print(
+        &text,
+        "http://127.0.0.1:{d}/start",
+        .{fixture.address.getPort()},
+    );
+
+    const client = try dispatch.Client.create(testing.allocator, testing.io, .{});
+    defer client.destroy();
+
+    var response = try client.fetch(url_text, .{
+        .method = .GET,
+        .follow_redirects = false,
+    });
+    try testing.expectEqual(@as(u16, 302), response.head.status.code());
+    try testing.expectEqualStrings(url_text, response.final_url.?);
+    response.body.close();
+    try testing.expectEqualStrings(url_text, response.final_url.?);
+    try testing.expectEqual(@as(usize, 1), fixture.requests);
 }
 
 test "a 307 keeps the method and replays the body" {

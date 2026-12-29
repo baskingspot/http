@@ -7,6 +7,10 @@ All notable changes to http are recorded here. The format follows
 
 ### Added
 
+- `client.Response.final_url` reports the absolute URL after redirects for
+  `Client.send`, `Client.fetch`, and `Client.get`. The client owns the value
+  until the next `send` or `deinit`. `Body.close` does not invalidate it. It is
+  `null` for attached and direct adapter responses.
 - `client.RequestOptions.proxy` sends a request through an HTTP proxy: an `http`
   URL in absolute form, and an `https` URL in a CONNECT tunnel.
   `client.transport.Proxy` holds its host, port, and `Proxy-Authorization`. A

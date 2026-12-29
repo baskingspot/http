@@ -948,6 +948,12 @@ instead. `Response.readBody(allocator, limit)` reads the rest of the body, and
 `RequestOptions.body_reader` sends a body from a reader until it ends: chunked
 on h1, DATA on h2.
 
+`Client.send`, `Client.fetch`, and `Client.get` set `Response.final_url` to the
+absolute final URL after redirects. The client owns this value. The value stays
+valid until the next `send` or `deinit`, and `Body.close` does not invalidate
+it. `Response.final_url` is `null` for an attached client or a direct adapter
+response.
+
 `RequestOptions.progress` also runs during a body read. When the hook is set,
 a read waits at most a hundred milliseconds at a time, so returning false ends
 it as `error.ReadFailed` with `error.Canceled` latched, and `body.outcome()`

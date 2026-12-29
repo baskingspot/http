@@ -93,8 +93,12 @@ pub const Client = struct {
     inner: ?Inner,
     /// The dialing form. Null when the caller attached a reader and writer.
     dialing: ?Dialing,
-    /// The allocator this client was made with, so `destroy` can free it.
+    /// The allocator this client was made with, so `deinit` can free the final
+    /// URL and `destroy` can free the client.
     allocator: Allocator,
+    /// The absolute URL the last `send` reached, owned by this client and
+    /// replaced on the next `send`. Null before a dialing `send`.
+    final_url: ?[]u8,
     /// A transport cause latched when a failing exchange closed the connection
     /// before the caller could ask it. `readCause` and `writeCause` fall back
     /// to these.
@@ -180,6 +184,7 @@ pub const Client = struct {
         self.* = .{
             .inner = null,
             .allocator = allocator,
+            .final_url = null,
             .last_read_cause = null,
             .last_write_cause = null,
             .dialing = .{
@@ -225,6 +230,7 @@ pub const Client = struct {
             .inner = null,
             .dialing = null,
             .allocator = config.common.allocator,
+            .final_url = null,
             .last_read_cause = null,
             .last_write_cause = null,
         };
@@ -234,6 +240,7 @@ pub const Client = struct {
     /// Close the open connection, if any.
     pub fn deinit(self: *Client) void {
         self.closeConnection();
+        if (self.final_url) |url| self.allocator.free(url);
         self.* = undefined;
     }
 
@@ -338,8 +345,14 @@ pub const Client = struct {
         defer if (filtered) |headers| self.allocator.free(headers);
 
         while (true) {
+            if (self.final_url) |previous| self.allocator.free(previous);
+            self.final_url = null;
+            self.final_url = try self.allocator.print("{s}://{s}{s}", .{
+                current.scheme.token(), current.authority, current.target,
+            });
             attempt.headers = if (filtered) |headers| headers else options.headers;
             var response = try self.sendOnce(current, attempt);
+            response.final_url = self.final_url;
 
             if (!options.follow_redirects) return response;
             const code = response.head.status.code();

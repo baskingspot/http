@@ -288,9 +288,15 @@ pub fn localFromCause(cause: anyerror) Outcome {
     } };
 }
 
+// ast-grep-ignore: public-struct-field-default -- direct adapter responses leave it null
 pub const Response = struct {
     head: ResponseHead,
     body: Body,
+    /// The absolute URL after redirects for `Client.send`, `Client.fetch`, or
+    /// `Client.get`. The client owns the value and keeps it valid until the next
+    /// `send` or `deinit`. `Body.close` does not invalidate it. Null for an
+    /// attached client or a direct adapter response.
+    final_url: ?[]const u8 = null,
 
     /// Read the rest of the body into `allocator`. The caller frees it.
     /// `error.StreamTooLong` means the body passed `limit`; `limit` keeps a
