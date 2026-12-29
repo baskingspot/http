@@ -41,6 +41,9 @@
             pkgs.openssl.dev
             pkgs.openssl.out
             pkgs.pkg-config
+            # Lint and format `scripts/check-crypto-consumer.sh`.
+            pkgs.shfmt
+            pkgs.shellcheck
           ];
         in
         {

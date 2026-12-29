@@ -10,9 +10,14 @@ default:
 test:
     zig build test --summary all
 
-[doc("The unit tests alone, without the rest of the gate")]
+[doc("The unit tests and the consumer package-identity gate")]
 [group("ci")]
-check: test
+check: test check-crypto-consumer
+
+[doc("Build a -Dcrypto=native consumer and assert one tls package in its module graph (#83)")]
+[group("check")]
+check-crypto-consumer:
+    ./scripts/check-crypto-consumer.sh
 
 [doc("Regenerate the HPACK interop fixture from golang.org/x/net/http2/hpack")]
 [group("test")]
@@ -214,7 +219,7 @@ h3spec MATCH="" *ARGS:
 load *ARGS:
     h2load -n 100 -c 1 -m 10 http://127.0.0.1:8081/ {{ ARGS }}
 
-[doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint, the ast-grep house rules, ziglint fmt, nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
+[doc("Lint Zig, Nix, Markdown, the workflows, shell scripts, and this justfile: ziglint, the ast-grep house rules, ziglint fmt, nix fmt, oxfmt, actionlint, zizmor, shellcheck, shfmt, and just --fmt")]
 [group("lint")]
 lint:
     ziglint
@@ -225,6 +230,8 @@ lint:
     actionlint
     zizmor .
     test -z "$(gofmt -l tools)"
+    shellcheck scripts/check-crypto-consumer.sh
+    shfmt -i 4 --diff scripts/check-crypto-consumer.sh
     just --fmt --check
 
 [doc("Format everything lint checks")]
@@ -233,6 +240,7 @@ fmt:
     ziglint fmt src tests bench examples tools build.zig build.zig.zon
     nix fmt
     oxfmt .oxfmtrc.jsonc README.md AGENTS.md docs/content docs/config.toml .github
+    shfmt -i 4 -w scripts/check-crypto-consumer.sh
     just --fmt
 
 [doc("Build the site into zig-out/site/http/: the guide (Zola, from docs/) and the API reference (docgen JSON, rendered by the theme's api.html) under api/. The router in baskingspot/site serves /http/... from it")]
@@ -427,4 +435,4 @@ conformance-ci:
 
 [doc("Everything CI runs")]
 [group("ci")]
-ci: test lint interop interop-tls check-example check-bench conformance-ci doc
+ci: test lint check-crypto-consumer interop interop-tls check-example check-bench conformance-ci doc
