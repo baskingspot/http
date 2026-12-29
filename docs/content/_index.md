@@ -838,10 +838,20 @@ defer response.body.close();
 headers, body, deadline, progress hook, or address override, and `send` takes a
 `client.Url` you already parsed.
 
-`init` with no anchors loads the platform trust store through
-`tls_std.trust_store`, and owns it until `deinit`. `.ca_pem` takes PEM bytes,
-or `.ca_bundle` borrows a store you loaded yourself. `.insecure_no_chain_anchor`
-skips the store entirely and is for tests only.
+`init` with `.trust = .none` loads the platform trust store, and the client
+owns it until `deinit`. `.trust = .{ .pem = pem }` takes PEM bytes.
+`.insecure_no_chain_anchor` skips the store entirely and is for tests only.
+
+`http.tls.loadSystem` loads the platform store into a caller-owned
+`http.tls.Bundle`. Its last argument is the clock for certificate validity, and
+`Io.Timestamp.now(io, .real)` reads the real clock. `http.tls.anchors.build`
+builds the same type from PEM bytes. The caller owns the bundle and calls
+`bundle.deinit(gpa)` after the last client finishes.
+
+A client with `.trust = .{ .bundle = &bundle }` borrows the bundle. The client
+does not own or free it. The bundle must outlive that client and must not be
+mutated or deinitialized while the client borrows it. Several clients can share
+one bundle, so a caller with one client per worker loads the store once.
 
 A client keeps one connection alive. The next request to the same scheme, host,
 port, and proxy reuses it when the previous body finished cleanly and the peer did not
@@ -887,7 +897,7 @@ without the caller looking at ALPN:
 the core client as `Options.tls`:
 
 ```zig
-var connector: http.tls.client.Connector = .init(.{ .ca_pem = ca_pem });
+var connector: http.tls.client.Connector = .init(.{ .trust = .{ .pem = ca_pem } });
 var client: http.client.Client = undefined;
 try client.init(gpa, io, .{ .tls = connector.handle() });
 ```

@@ -12,6 +12,9 @@ All notable changes to http are recorded here. The format follows
   `client.transport.Proxy` holds its host, port, and `Proxy-Authorization`. A
   connector of your own must honor `client.transport.Context.proxy`;
   `client.plain.connectStream` does it for you.
+- `http.tls.loadSystem` loads the platform trust store into a caller-owned
+  `http.tls.Bundle`. Pass `.trust = .{ .bundle = &bundle }` to share it between
+  clients. The bundle must outlive every client that borrows it.
 
 ## [0.9.1] - 2026-12-28
 
