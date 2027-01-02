@@ -171,6 +171,7 @@ const Stream = struct {
 const BlockDisposition = union(enum) {
     deliver,
     reset: frame.ErrorCode,
+    connection_error: frame.ErrorCode,
     drop,
 };
 
@@ -763,13 +764,20 @@ pub const Session = struct {
         header: frame.Header,
         rst: frame.RstStream,
     ) Error!?Event {
-        if (header.stream_id == 0) return self.connectionError(allocator, .protocol_error);
-        if (self.removeStream(header.stream_id, .remote_reset) == null) {
-            if (self.isClosedStream(header.stream_id)) return null;
-            return self.connectionError(allocator, .protocol_error);
+        const id = header.stream_id;
+        if (id == 0) return self.connectionError(allocator, .protocol_error);
+        if (self.removeStream(id, .remote_reset) == null) {
+            if (!self.isClosedStream(id)) return self.connectionError(allocator, .protocol_error);
+            // A reset can cross our final END_STREAM (§5.1). It still bars
+            // further replies on that stream, without a second close event.
+            if (self.closedIndex(id)) |index| {
+                const entry = &self.closed[index];
+                if (entry.reason == .end_stream) entry.reason = .remote_reset;
+            }
+            return null;
         }
         return .{ .reset = .{
-            .stream_id = header.stream_id,
+            .stream_id = id,
             .code = rst.error_code,
             .origin = .remote,
         } };
@@ -807,10 +815,11 @@ pub const Session = struct {
             self.conn_recv.consume(header.length) catch {
                 return self.connectionError(allocator, .flow_control_error);
             };
-            if (reason == .end_stream or reason == .remote_reset) {
-                _ = try self.failStream(allocator, id, .stream_closed);
-            }
+            if (reason == .end_stream) _ = try self.failStream(allocator, id, .stream_closed);
             try self.grantConnection(allocator, header.length);
+            // A peer reset forbids a stream reply (§6.4). Report the error
+            // on the connection instead (§5.1, §5.4.1).
+            if (reason == .remote_reset) return self.connectionError(allocator, .stream_closed);
             return null;
         };
 
@@ -865,26 +874,31 @@ pub const Session = struct {
         const id = header.stream_id;
         if (id == 0) return self.connectionError(allocator, .protocol_error);
 
+        const live = self.streams.getPtr(id);
+        if (live == null) {
+            if (self.isAfterGoaway(id) and id <= self.ids.last_remote) {
+                return self.ignoreHeaders(allocator, header, headers_frame);
+            }
+            if (self.closedReason(id)) |reason| switch (reason) {
+                .local_reset => return self.ignoreHeaders(allocator, header, headers_frame),
+                .remote_reset => return self.startBlock(
+                    allocator,
+                    header,
+                    headers_frame,
+                    .request,
+                    false,
+                    .{ .connection_error = .stream_closed },
+                ),
+                .end_stream => return self.connectionError(allocator, .stream_closed),
+            };
+        }
         if (headers_frame.priority) |priority| {
             if (priority.dependency == id) {
                 return self.discardHeaders(allocator, header, headers_frame, .protocol_error);
             }
         }
 
-        const tracked = self.streams.getPtr(id) orelse blk: {
-            if (self.isAfterGoaway(id) and id <= self.ids.last_remote) {
-                return self.ignoreHeaders(allocator, header, headers_frame);
-            }
-            if (self.closedReason(id)) |reason| switch (reason) {
-                .local_reset => return self.ignoreHeaders(allocator, header, headers_frame),
-                .remote_reset => return self.discardHeaders(
-                    allocator,
-                    header,
-                    headers_frame,
-                    .stream_closed,
-                ),
-                .end_stream => return self.connectionError(allocator, .stream_closed),
-            };
+        const tracked = live orelse blk: {
             const local_parity: u31 = if (self.options.role == .client) 1 else 0;
             if (id & 1 == local_parity and id < self.ids.local_next) {
                 return self.discardHeaders(allocator, header, headers_frame, .stream_closed);
@@ -1086,6 +1100,7 @@ pub const Session = struct {
         switch (disposition) {
             .deliver => {},
             .reset => |code| return self.failStream(allocator, id, code),
+            .connection_error => |code| return self.connectionError(allocator, code),
             .drop => return null,
         }
         const fields = decoded orelse return self.failStream(allocator, id, .enhance_your_calm);
@@ -1582,13 +1597,18 @@ pub const Session = struct {
         self.closed_pos = (self.closed_pos + 1) % closed_capacity;
     }
 
+    fn closedIndex(self: *const Session, id: u31) ?usize {
+        for (self.closed[0..self.closed_len], 0..) |closed, index| {
+            if (closed.id == id) return index;
+        }
+        return null;
+    }
+
     /// Only after a miss in the live table. Eviction does not prove the peer
     /// saw our reset. RFC 9113 §5.1 permits minimal processing for any closed
     /// stream, including gaps (§5.1.1). Never extend that rule to idle IDs.
     fn closedReason(self: *const Session, id: u31) ?Closed.Reason {
-        for (self.closed[0..self.closed_len]) |closed| {
-            if (closed.id == id) return closed.reason;
-        }
+        if (self.closedIndex(id)) |index| return self.closed[index].reason;
         if (id >= self.evicted_reset_min and id <= self.evicted_reset_max) {
             if (self.isClosedStream(id)) return .local_reset;
         }
@@ -1627,10 +1647,12 @@ pub const Session = struct {
         id: u31,
         code: frame.ErrorCode,
     ) Error!?Event {
-        // REFUSED_STREAM is the first reset: onHeaders records the closure
-        // before HPACK finishes. Do not report later stream errors (§5.4).
-        if (code != .refused_stream and !self.streams.contains(id) and
-            self.closedReason(id) == .local_reset) return null;
+        // onHeaders records a refusal before HPACK finishes. Otherwise,
+        // never reply after a reset in either direction (§5.4, §6.4).
+        // An evicted closure no longer proves that neither side reset it.
+        if (code != .refused_stream and !self.streams.contains(id) and self.isClosedStream(id)) {
+            if (self.closedReason(id) != .end_stream) return null;
+        }
 
         var payload: [4]u8 = undefined;
         mem.writeInt(u32, &payload, @backingInt(code), .big);
@@ -2391,32 +2413,99 @@ test "a normal closed stream rejects HEADERS as a connection error" {
     }
 }
 
-test "a peer reset rejects later HEADERS with STREAM_CLOSED (RFC 9113 §5.1)" {
-    var client: Session = try .init(testing.allocator, .{ .role = .client });
-    defer client.deinit(testing.allocator);
-    var server: Session = try .init(testing.allocator, .{ .role = .server });
-    defer server.deinit(testing.allocator);
-    try handshake(&client, &server, testing.allocator);
-
-    const id = try client.submitRequest(testing.allocator, &request_fields, true);
+fn expectPeerResetGoaway(late: enum { headers, data, data_after_response }) !void {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{ .role = .server });
+    defer server.deinit(gpa);
+    try handshake(&client, &server, gpa);
+    const id = try client.submitRequest(gpa, &request_fields, true);
     try transfer(&client, &server);
-    _ = (try server.nextEvent(testing.allocator)).?;
-    try client.submitReset(testing.allocator, id, .cancel);
+    try testing.expectEqual(id, (try server.nextEvent(gpa)).?.request.stream_id);
+    if (late == .data_after_response) {
+        // The response and the peer's reset cross on the wire (§5.1).
+        try server.submitResponse(gpa, id, .{ .status = .ok }, true);
+        try transfer(&server, &client);
+    }
+    try client.submitReset(gpa, id, .cancel);
     try transfer(&client, &server);
-    _ = (try server.nextEvent(testing.allocator)).?;
+    const reset = try server.nextEvent(gpa);
+    if (late == .data_after_response) {
+        try testing.expectEqual(@as(?Event, null), reset);
+    } else {
+        try testing.expectEqual(Origin.remote, reset.?.reset.origin);
+    }
 
-    var raw: [32]u8 = undefined;
-    var writer: frame.Writer = .init(&raw);
-    try writer.begin(.headers, frame.flags.end_headers, id);
-    writer.end();
-    _ = server.receive(writer.written());
-    try testing.expect((try server.nextEvent(testing.allocator)) == null);
-
-    var out: [64]u8 = undefined;
+    const fields = [_]Header{.{ .name = "x-late", .value = "decoded" }};
+    const padded = "\x02x\x00\x00";
+    if (late == .headers) {
+        _ = try feedTrailers(&client, &server, id, &fields, 3);
+    } else {
+        try client.appendFrame(gpa, .data, frame.flags.padded, id, padded);
+        try transfer(&client, &server);
+    }
+    const event = (try server.nextEvent(gpa)) orelse return error.MissingEvent;
+    try testing.expectEqual(frame.ErrorCode.stream_closed, event.connection_error.code);
+    if (late == .headers) {
+        try testing.expect(server.decoder.table.find(fields[0]) != null);
+    } else {
+        var buf: [13]u8 = undefined;
+        const update = try takeFrame(&server, &buf);
+        try testing.expectEqual(frame.FrameType.window_update, update.header.type);
+        try testing.expectEqual(@as(u31, 0), update.header.stream_id);
+        const body = try frame.body(update.header, update.payload);
+        try testing.expectEqual(padded.len, body.window_update.increment);
+        try testing.expectEqual(@as(i64, 65_535), server.conn_recv.available);
+    }
+    var out: [17]u8 = undefined;
     const parsed = try takeFrame(&server, &out);
+    try testing.expectEqual(frame.FrameType.goaway, parsed.header.type);
+    try testing.expectEqual(@as(u31, 0), parsed.header.stream_id);
     const body = try frame.body(parsed.header, parsed.payload);
-    try testing.expectEqual(frame.FrameType.rst_stream, parsed.header.type);
-    try testing.expectEqual(frame.ErrorCode.stream_closed, body.rst_stream.error_code);
+    try testing.expectEqual(frame.ErrorCode.stream_closed, body.goaway.error_code);
+    try testing.expect(!server.hasPendingOutput());
+}
+
+test "peer reset: late HEADERS update HPACK before GOAWAY (RFC 9113 §4.3, §5.1, §6.4)" {
+    try expectPeerResetGoaway(.headers);
+}
+
+test "peer reset: late DATA returns connection credit before GOAWAY (RFC 9113 §6.1, §6.4)" {
+    try expectPeerResetGoaway(.data);
+    try expectPeerResetGoaway(.data_after_response);
+}
+
+test "peer reset: no stream error reply before or after eviction (RFC 9113 §6.4)" {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{ .role = .server });
+    defer server.deinit(gpa);
+    try handshake(&client, &server, gpa);
+    for (0..closed_capacity + 1) |_| {
+        const id = try client.submitRequest(gpa, &request_fields, true);
+        try transfer(&client, &server);
+        try testing.expectEqual(id, (try server.nextEvent(gpa)).?.request.stream_id);
+        try server.submitReset(gpa, id, .cancel);
+        try transfer(&server, &client);
+        try testing.expectEqual(id, (try client.nextEvent(gpa)).?.reset.stream_id);
+    }
+    // The client still remembers 3 but no longer knows how 1 closed.
+    for ([_]u31{ 3, 1 }) |id| {
+        var priority: [5]u8 = @splat(0);
+        mem.writeInt(u32, priority[0..4], id, .big);
+        try server.appendFrame(gpa, .priority, 0, id, &priority);
+        try server.appendFrame(gpa, .window_update, 0, id, "\x00\x00\x00\x00");
+        try transfer(&server, &client);
+        try testing.expectEqual(@as(?Event, null), try client.nextEvent(gpa));
+        try testing.expect(!client.hasPendingOutput());
+    }
+    const fields = [_]Header{.{ .name = "x-late", .value = "decoded" }};
+    _ = try feedTrailers(&server, &client, 1, &fields, 3);
+    try testing.expectEqual(@as(?Event, null), try client.nextEvent(gpa));
+    try testing.expect(client.decoder.table.find(fields[0]) != null);
+    try testing.expect(!client.hasPendingOutput());
 }
 
 /// A peer that has not yet seen our RST_STREAM keeps sending on the stream.
