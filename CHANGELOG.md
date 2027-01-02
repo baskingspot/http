@@ -7,6 +7,7 @@ All notable changes to http are recorded here. The format follows
 
 ### Added
 
+- `http.tls.h2.createMux` runs concurrent HTTPS requests over one verified HTTP/2 connection (#81). It takes the socket even on failure. Release the mux with `destroy`.
 - `client.RequestOptions.proxy_env` selects a proxy for each URL, redirects included (#78). Start with `client.ProxyEnv.default` and set trusted values. An explicit `proxy` takes precedence.
 - Share `h2.engine.direct.Drain` via `Config.drain` for graceful shutdown (#86). `requestStop(io)` sends GOAWAY. `drain_timeout` defaults to five seconds. @inge4pres proposed the drain in #77.
 - `h2.engine.direct.Config` adds `idle_timeout`, `total_timeout`, `head_timeout`, and `body_timeout` (#86). All default to zero. Expiry returns `error.Timeout`. @inge4pres proposed the timeouts in #77.

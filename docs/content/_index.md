@@ -1075,6 +1075,66 @@ whether the connection can take another request at all.
 
 ## Multiplexed h2 connections
 
+`h2.client.mux.Mux` runs concurrent requests over one connection. Each request has its own stream. The high-level `client.Client` and `http.tls.Client` still run one request at a time.
+
+### One mux per origin
+
+`http.tls.h2.createMux` takes a connected socket and a trust bundle from `http.tls.loadSystem` or `http.tls.anchors.build`. This example starts two requests to the same HTTPS origin before it waits for either response.
+
+```zig
+const socket = try http.client.plain.connectStream(.{
+    .io = io,
+    .gpa = allocator,
+    .url = url,
+}, .{});
+const mux = try http.tls.h2.createMux(io, socket, url.host, &bundle, .{
+    .allocator = allocator,
+    .max_streams = 8,
+});
+defer mux.destroy();
+
+var request: http.client.Request = .{
+    .method = .GET,
+    .scheme = .https,
+    .authority = url.authority,
+    .target = "/first.png",
+};
+const first = try mux.submit(request, .none);
+defer first.abort();
+request.target = "/second.png";
+const second = try mux.submit(request, .none);
+defer second.abort();
+
+const a = try first.response();
+const b = try second.response();
+_ = try a.body.reader.streamRemaining(first_output);
+_ = try b.body.reader.streamRemaining(second_output);
+```
+
+`createMux` takes ownership of the socket even on failure. The TLS handshake borrows the host and bundle only for the call. It verifies the certificate and requires ALPN `h2`.
+
+- An empty host returns `error.InvalidHost`.
+- No ALPN selection returns `error.NoAlpn`.
+- A TLS alert or certificate failure returns the TLS error without an HTTP/1 fallback.
+
+For h2c, `client.plain.Connector` with `.protocol = .h2` supplies a connection for `Mux.create`. Only a successful `Mux.create` takes ownership. The ordinary `http.tls.client.Connector` does not support concurrent reads and writes.
+
+`Mux.request` combines `submit` and `response` for a worker that owns one exchange. `Stream.abort` releases the stream and sends `RST_STREAM(CANCEL)` if the response is incomplete. `Body.close` and `Body.abort` release the same stream. Each stream needs exactly one release. The release invalidates its handles and response fields.
+
+The mux does not check each `:authority`.
+
+- Send requests only to the verified origin.
+- Give each stream one owner.
+- Never abort a stream from another thread during a read.
+- Keep the allocator and `Io` valid for all threads until `destroy` returns.
+- Join all workers before `destroy`.
+
+Each mux starts one pump thread. `max_streams` defaults to 32. A lower peer limit takes precedence. `submit` returns `error.TooManyStreams` at the limit. Stream windows bound unread DATA. The mux retains even the bytes that the reader consumed until the owner releases the stream.
+
+A stream deadline bounds waits for that stream, not the handshake or a blocked write. A blocked write can delay all streams. The TLS mux rejects a nonempty `read_deadline` with `error.DeadlineUnsupported`.
+
+### Caller-driven connections
+
 `h2.client.Connection` is the step-shaped client: open streams with `open`, send
 request DATA with `Stream.write`, and dispatch `poll` events by stream id.
 Response DATA carries a `DataLease`; release it before polling again. Heads,
@@ -1541,7 +1601,6 @@ Not implemented:
 - Chunked request bodies on the server. `h1.ServerConn` answers 501 with `RejectReason.chunked_unsupported`; `h1.chunked.Decoder` is there for a caller that drives the body itself.
 - Response trailers on the shared client. `h1.ClientConn` parses them into `Config.trailers`, and `client.Response` has no trailer list, so `h1.client` and `h2.client` drop the fields. Use `h2.client.Connection` to receive complete h2 trailers; snapshots live in the stream arena.
 - Connection pooling. `Client` keeps one connection alive and reuses it for the next request to the same origin; there is no pool of several, and `h1.client.buffered.fetch` still does not reuse the connection it was given.
-- HTTP/2 multiplexing. One request is in flight per connection, even on h2. Concurrent streams need the sans-I/O `h2.Session` and a pump of your own.
 - Content decoding. `Accept-Encoding` is not sent and a `Content-Encoding` body arrives in its encoded bytes; `baskingspot/compress` has the decoders, and the client does not depend on it.
 - Cookies. `Headers` never combines `Set-Cookie`, h2 `cookie` lines stay separate, and there is no jar.
 - Routing. `h1.targetForm` classifies the target and stops. There is no router, no path parameter, and no method dispatch.

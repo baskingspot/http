@@ -24,6 +24,8 @@ const tls_nonblocking = @import("tls_nonblocking");
 const Server = tls_nonblocking.Server;
 const tls_std = @import("tls_std");
 
+const mux_test = @import("h2_mux.zig");
+
 /// 2027-01-01T00:00:00Z, inside the fixtures' validity window.
 const now_sec: i64 = 1_798_761_600;
 
@@ -322,6 +324,168 @@ test "the connection reads and writes plaintext over TLS" {
     try r.readSliceAll(&again);
     try testing.expectEqualStrings("second", &again);
 }
+
+test "TLS mux: cancel one of two active responses after ALPN h2 (RFC 9113 §3.2, §6.4)" {
+    try MuxCase.exchange.run();
+}
+
+test "TLS mux: no preface without negotiated h2 (RFC 9113 §3.2, §3.4)" {
+    try MuxCase.no_alpn.run();
+    try MuxCase.h1_only.run();
+}
+
+test "TLS mux: verify the host and the trust anchor (RFC 9113 §9.1.1)" {
+    try MuxCase.wrong_host.run();
+    try MuxCase.untrusted.run();
+}
+
+test "TLS mux: setup failures close the socket before or after the handshake" {
+    try MuxCase.empty_host.run();
+    try MuxCase.read_deadline.run();
+    try MuxCase.allocation_failure.run();
+}
+
+const MuxCase = enum {
+    exchange,
+    no_alpn,
+    h1_only,
+    wrong_host,
+    untrusted,
+    empty_host,
+    read_deadline,
+    allocation_failure,
+
+    fn run(case: MuxCase) !void {
+        const io = testing.io;
+        const gpa = testing.allocator;
+        const leaf = try derAlloc(gpa, leaf_b64);
+        defer gpa.free(leaf);
+        var scalar: [32]u8 = undefined;
+        try std.base64.standard.Decoder.decode(&scalar, leaf_scalar_b64);
+        var key: tls.signature.PrivateKey = try .fromP256Scalar(&scalar);
+        defer key.deinit();
+        const ca = try pemAlloc(gpa, ca_b64);
+        defer gpa.free(ca);
+        var bundle = try http_tls.anchors.build(gpa, ca, now_sec);
+        defer bundle.deinit(gpa);
+        const address: Io.net.IpAddress = try .parseLiteral("127.0.0.1:0");
+        var listener = try address.listen(io, .{ .mode = .stream });
+        defer listener.deinit(io);
+
+        // Bound both handshakes and teardown, not just waits on a stream.
+        // Each task owns its socket. The timer never touches a descriptor.
+        const Result = union(enum) {
+            client: anyerror!void,
+            peer: anyerror!void,
+            timer: Io.Cancelable!void,
+        };
+        var results: [3]Result = undefined;
+        var tasks: Io.Select(Result) = .init(io, &results);
+        defer tasks.cancelDiscard();
+        try tasks.concurrent(.timer, Io.sleep, .{ io, .fromSeconds(10), .awake });
+        try tasks.concurrent(.peer, serve, .{ case, &listener, leaf, key.signer() });
+        try tasks.concurrent(.client, connect, .{ case, listener.socket.address, &bundle });
+        for (0..2) |_| switch (try tasks.await()) {
+            .client, .peer => |result| try result,
+            .timer => |result| {
+                try result;
+                return error.Timeout;
+            },
+        };
+    }
+
+    fn now(_: ?*anyopaque, clock: Io.Clock) Io.Timestamp {
+        // Freeze certificate validity, not stream deadlines.
+        if (clock != .real) return clock.now(testing.io);
+        return .fromNanoseconds(@as(i96, now_sec) * std.time.ns_per_s);
+    }
+
+    fn connect(case: MuxCase, address: Io.net.IpAddress, bundle: *const http_tls.Bundle) !void {
+        var io = testing.io;
+        var vtable = io.vtable.*;
+        vtable.now = now;
+        io.vtable = &vtable;
+        const host: []const u8 = switch (case) {
+            .wrong_host => "wrong.example.org",
+            .empty_host => "",
+            else => "ztls.server.test",
+        };
+        const expected: ?anyerror = switch (case) {
+            .exchange => null,
+            .no_alpn => error.NoAlpn,
+            .h1_only => error.TlsAlertReceived,
+            .wrong_host => error.CertificateHostMismatch,
+            .untrusted => error.CertificateIssuerNotFound,
+            .empty_host => error.InvalidHost,
+            .read_deadline => error.DeadlineUnsupported,
+            .allocation_failure => error.OutOfMemory,
+        };
+        // Permit the TLS allocation but fail Mux.create after verification.
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 1 });
+        const gpa = if (case == .allocation_failure) failing.allocator() else testing.allocator;
+        const empty: http_tls.Bundle = .empty;
+        const trust = if (case == .untrusted) &empty else bundle;
+        const socket = try address.connect(io, .{ .mode = .stream });
+        const mux = http_tls.h2.createMux(io, socket, host, trust, .{
+            .allocator = gpa,
+            .max_streams = 2,
+            .read_deadline = if (case == .read_deadline) .fromSecondsComptime(1) else .none,
+        }) catch |err| {
+            if (expected) |want| return testing.expectEqual(want, err);
+            return err;
+        };
+        defer mux.destroy();
+        try testing.expect(expected == null);
+        const limit = Io.Clock.now(.awake, io).addDuration(.fromSeconds(5));
+        try mux_test.exchange(mux, .https, try .init(try .fromStd(limit)));
+    }
+
+    fn serve(
+        case: MuxCase,
+        listener: *Io.net.Server,
+        leaf: []const u8,
+        signer: tls.signature.Signer,
+    ) !void {
+        const io = testing.io;
+        const socket = try listener.accept(io);
+        if (case == .empty_host or case == .read_deadline) {
+            // Bad local options must not put even a ClientHello on the wire.
+            defer socket.close(io);
+            var reader = socket.reader(io, &.{});
+            var byte: [1]u8 = undefined;
+            try testing.expectError(error.EndOfStream, reader.interface.readSliceAll(&byte));
+            return;
+        }
+        var server: tls_std.Server = undefined;
+        var scratch: tls_std.Server.Scratch = .init;
+        server.accept(io, socket, .{
+            .cert_chain = &.{leaf},
+            .signer = signer,
+            .alpn = switch (case) {
+                .no_alpn => &.{},
+                .h1_only => &.{"http/1.1"},
+                else => &.{"h2"},
+            },
+        }, &scratch) catch |err| switch (case) {
+            .h1_only => return testing.expectEqual(error.NoApplicationProtocol, err),
+            .wrong_host, .untrusted => return testing.expectEqual(error.TlsAlertReceived, err),
+            else => return err,
+        };
+        defer server.deinit();
+        if (case == .no_alpn) {
+            try testing.expect(server.selectedAlpn() == null);
+        } else {
+            try testing.expectEqualStrings("h2", server.selectedAlpn() orelse return error.NoAlpn);
+        }
+        if (case == .exchange) {
+            try mux_test.serve(server.reader(), server.writer(), .https);
+            // Wait for client shutdown, even if the pump still owes credit.
+            _ = try server.reader().discardRemaining();
+        } else {
+            try testing.expectEqual(0, try server.reader().discardRemaining());
+        }
+    }
+};
 
 /// Split the gRPC prefix across two DATA frames in a single TLS record. The
 /// direct engine takes only the first frame on its first read. No further

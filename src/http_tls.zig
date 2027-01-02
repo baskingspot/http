@@ -21,6 +21,7 @@ const tls_epoll_impl = @import("h2/engine/tls_epoll.zig");
 const tls_kqueue_impl = @import("h2/engine/tls_kqueue.zig");
 const tls_poll_impl = @import("h2/engine/tls_poll.zig");
 const tls_client_impl = @import("h2/engine/transport/tls_client.zig");
+const h2_mux = @import("http_tls/h2_mux.zig");
 
 /// Load the operating system trust store into `bundle`. Replace its contents.
 ///
@@ -47,6 +48,10 @@ pub const client = @import("http_tls/client.zig");
 pub const Client = client.Client;
 
 pub const h2 = struct {
+    /// Create an HTTP/2 mux over one verified TLS socket. The mux owns the
+    /// socket on success. The function closes it on failure.
+    pub const createMux = h2_mux.createMux;
+
     pub const transport = struct {
         pub const tls_client = tls_client_impl;
     };

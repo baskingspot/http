@@ -88,6 +88,7 @@ pub fn serve(r: *Io.Reader, w: *Io.Writer, scheme: Scheme) !void {
     try send(w, .data, 0, 3, &prefix);
     try send(w, .headers, frame.flags.end_headers, 1, "\x8d"); // :status 404
     try send(w, .data, 0, 1, "drop-unread");
+    try testing.expect(w.buffered().len > prefix.len);
     try w.flush();
 
     _ = try expectFrame(r, .settings, frame.flags.ack, 0);

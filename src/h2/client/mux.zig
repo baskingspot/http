@@ -14,11 +14,9 @@
 //! releases the transport. A `Stream`, `Response`, or `Body` is invalid
 //! after its body closes or the mux releases the connection.
 //!
-//! The transport must accept reads and writes from different threads at the
-//! same time. A cleartext socket does. `tls_nonblocking.SocketClient` does
-//! not (all calls on one connection must be serial), so a TLS connection
-//! needs the poll-driven pump this crate has not built yet; until then the
-//! mux serves h2c.
+//! The transport must permit one reader and one writer on separate threads.
+//! Use `client.plain.Connector` with `.protocol = .h2` for h2c. For HTTPS,
+//! use `http.tls.h2.createMux`, not the serial `http.tls.client.Connector`.
 
 const std = @import("std");
 const ascii = std.ascii;
