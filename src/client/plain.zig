@@ -1938,6 +1938,7 @@ test "a redirect switches from proxy to direct and back (RFC 9112 §3.2.1, §3.2
         .deadline = try redirectDeadline(),
         .proxy_env = .{
             .http_proxy = try mem.print(&address, "127.0.0.1:{d}", .{proxy.address.getPort()}),
+            .https_proxy = null,
             .no_proxy = try mem.print(&bypass, "127.0.0.1:{d}", .{direct_port}),
         },
     });
@@ -1982,7 +1983,7 @@ test "an explicit proxy overrides proxy_env on every hop (RFC 9110 §11.7.2, §1
         .deadline = try redirectDeadline(),
         .address = peer.address,
         .proxy = proxyAt(&peer, "Basic explicit"),
-        .proxy_env = .{ .http_proxy = "bad:0", .no_proxy = "*" },
+        .proxy_env = .{ .http_proxy = "bad:0", .https_proxy = null, .no_proxy = "*" },
     });
     defer response.body.close();
     try testing.expectEqual(.ok, response.head.status);

@@ -1056,7 +1056,11 @@ test "a scheme-only redirect validates the next proxy before the dial (RFC 9110 
     try testing.expectError(error.InvalidProxy, client.fetch("https://origin.test:8443/", .{
         .method = .GET,
         .progress = .{ .context = undefined, .step = NeverDial.stop },
-        .proxy_env = .{ .https_proxy = "proxy:3128", .http_proxy = "user:pass@proxy" },
+        .proxy_env = .{
+            .http_proxy = "user:pass@proxy",
+            .https_proxy = "proxy:3128",
+            .no_proxy = null,
+        },
     }));
     try testing.expectEqual(1, fake.dials);
 }
@@ -1068,12 +1072,12 @@ test "proxy_env refuses a fixed destination or raw proxy credentials (RFC 9110 Â
     const url = "https://example.test/";
     try testing.expectError(error.InvalidConfig, client.fetch(url, .{
         .method = .GET,
-        .proxy_env = .{ .https_proxy = "proxy" },
+        .proxy_env = .{ .http_proxy = null, .https_proxy = "proxy", .no_proxy = null },
         .address = try .parseLiteral("127.0.0.1:443"),
     }));
     try testing.expectError(error.InvalidConfig, client.fetch(url, .{
         .method = .GET,
-        .proxy_env = .{ .no_proxy = "*" },
+        .proxy_env = .{ .http_proxy = null, .https_proxy = null, .no_proxy = "*" },
         .headers = &.{.{ .name = "PrOxY-Authorization", .value = "Basic private" }},
     }));
 }

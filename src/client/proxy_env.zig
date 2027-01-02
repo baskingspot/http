@@ -15,16 +15,22 @@ const Url = @import("../uri.zig").Url;
 const Proxy = @import("transport.zig").Proxy;
 
 /// Borrowed proxy variables. The caller chooses the source and case of each
-/// variable. Do not pass an untrusted CGI `HTTP_PROXY` header as configuration.
-// ast-grep-ignore: public-struct-field-default -- a missing variable selects no proxy
+/// variable. In CGI, a request header can set `HTTP_PROXY`.
 pub const ProxyEnv = struct {
     /// HTTP proxy for an `http` destination. Empty or absent means direct.
-    http_proxy: ?[]const u8 = null,
+    http_proxy: ?[]const u8,
     /// HTTP proxy for an `https` destination. The connector uses CONNECT.
-    https_proxy: ?[]const u8 = null,
+    https_proxy: ?[]const u8,
     /// Comma-separated exceptions: `*`, DNS domains or literal IP addresses.
     /// A leading dot matches only subdomains. A port limits an entry to that port.
-    no_proxy: ?[]const u8 = null,
+    no_proxy: ?[]const u8,
+
+    /// Direct for both schemes until the caller supplies a proxy.
+    pub const default: ProxyEnv = .{
+        .http_proxy = null,
+        .https_proxy = null,
+        .no_proxy = null,
+    };
 
     /// Select a route for one URL. A null result means direct. The returned
     /// host borrows the selected value. An invalid setting never falls back
@@ -102,23 +108,27 @@ fn bypass(list: []const u8, url: Url) error{ InvalidNoProxy, InvalidHost }!bool 
 }
 
 test "the destination scheme selects the HTTP proxy (RFC 9110 §9.3.6)" {
-    const env: ProxyEnv = .{
-        .http_proxy = " proxy.test:3128\t",
-        .https_proxy = "http://[2001:db8::1]/",
-    };
     const plain: Url = try .parse(testing.allocator, "http://localhost/");
     const secure: Url = try .parse(testing.allocator, "https://localhost/");
+    var env: ProxyEnv = .default;
+    try testing.expectEqual(null, env.http_proxy);
+    try testing.expectEqual(null, env.https_proxy);
+    try testing.expectEqual(null, env.no_proxy);
+    try testing.expectEqual(null, try env.proxyFor(plain));
+    try testing.expectEqual(null, try env.proxyFor(secure));
+
+    env.http_proxy = " proxy.test:3128\t";
+    try testing.expectEqual(null, try env.proxyFor(secure));
     const a = (try env.proxyFor(plain)).?;
     try testing.expectEqualStrings("proxy.test", a.host);
     try testing.expectEqual(3128, a.port);
+    env.https_proxy = "http://[2001:db8::1]/";
     const b = (try env.proxyFor(secure)).?;
     try testing.expectEqualStrings("2001:db8::1", b.host);
     try testing.expectEqual(80, b.port);
     try testing.expectEqualStrings("", b.authorization);
-    const unset: ProxyEnv = .{ .http_proxy = "proxy.test" };
-    try testing.expectEqual(null, try unset.proxyFor(secure));
-    const empty: ProxyEnv = .{ .http_proxy = "", .https_proxy = "proxy.test" };
-    try testing.expectEqual(null, try empty.proxyFor(plain));
+    env.http_proxy = "";
+    try testing.expectEqual(null, try env.proxyFor(plain));
 }
 
 test "NO_PROXY matches DNS labels, IP addresses and effective ports (RFC 9110 §4.3.1)" {
@@ -146,7 +156,9 @@ test "NO_PROXY matches DNS labels, IP addresses and effective ports (RFC 9110 §
         var buffer: [128]u8 = undefined;
         const text = try mem.print(&buffer, "https://{s}/", .{case[1]});
         const url: Url = try .parse(testing.allocator, text);
-        const env: ProxyEnv = .{ .https_proxy = "proxy", .no_proxy = case[0] };
+        var env: ProxyEnv = .default;
+        env.https_proxy = "proxy";
+        env.no_proxy = case[0];
         try testing.expectEqual(case[2], try env.proxyFor(url) == null);
     }
 }
@@ -159,13 +171,16 @@ test "invalid proxy variables never select a different route" {
         "host#fragment", "host\r\nX:1", "[host]",        "[::1",           "::1",
         "[::1]:bad",
     }) |value| {
-        const env: ProxyEnv = .{ .http_proxy = value };
+        var env: ProxyEnv = .default;
+        env.http_proxy = value;
         try testing.expectError(error.InvalidProxy, env.proxyFor(url));
     }
     for ([_][]const u8{
         "*example.test", "example.test:0", "[::1]:bad", "[host]", "..test", "*,10.0.0.0/8",
     }) |value| {
-        const env: ProxyEnv = .{ .http_proxy = "proxy", .no_proxy = value };
+        var env: ProxyEnv = .default;
+        env.http_proxy = "proxy";
+        env.no_proxy = value;
         try testing.expectError(error.InvalidNoProxy, env.proxyFor(url));
     }
 }

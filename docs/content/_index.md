@@ -928,18 +928,21 @@ or `error.TunnelRefused`. The client never reads `https_proxy` or `no_proxy`
 from the environment, never dials around a proxy you set, and speaks no SOCKS;
 h2c through a proxy is `error.ProxyUnsupported`.
 
+`client.ProxyEnv.default` sets all three variables to `null`. Both schemes use
+direct connections until you supply a proxy.
+
 For per-URL selection, pass trusted values to `RequestOptions.proxy_env`.
 Keep the strings valid until `fetch` or `send` returns. In a CGI process,
 never trust `HTTP_PROXY` from a request header.
 
 ```zig
+var proxies: http.client.ProxyEnv = .default;
+proxies.http_proxy = "http://proxy.example:3128";
+proxies.https_proxy = "proxy.example:3128";
+proxies.no_proxy = "internal.example,127.0.0.1,[::1]:443";
 var response = try client.fetch(url_text, .{
     .method = .GET,
-    .proxy_env = .{
-        .http_proxy = "http://proxy.example:3128",
-        .https_proxy = "proxy.example:3128",
-        .no_proxy = "internal.example,127.0.0.1,[::1]:443",
-    },
+    .proxy_env = proxies,
 });
 defer response.body.close();
 ```
