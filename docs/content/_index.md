@@ -1226,9 +1226,14 @@ delivers events and queues responses, and `send` drains output.
 core.
 
 `Config.max_streams` is both the slot count and the session's advertised
-`MAX_CONCURRENT_STREAMS`. The readiness `Config` adds optional idle, write,
-total, head, and body deadlines, `accept_backoff`, `drain_timeout`, and a
-`transport` for the record layer. `requestStop()` sends GOAWAY, stops
+`MAX_CONCURRENT_STREAMS`. Both engine types accept `idle_timeout`,
+`total_timeout`, `head_timeout`, and `body_timeout`. Each defaults to zero
+(disabled). In the direct engine, a connection deadline cancels pending I/O
+and returns `error.Timeout`. Timed I/O requires `std.Io.concurrent` and a
+transport that supports cancellation. Handler deadlines only wake the handler.
+
+The readiness `Config` adds `write_timeout`, `accept_backoff`, `drain_timeout`,
+and a `transport` for the record layer. `requestStop()` sends GOAWAY, stops
 accepting, and waits for active streams until `drain_timeout` expires.
 `just conformance-run-readiness` runs h2spec strict against it.
 

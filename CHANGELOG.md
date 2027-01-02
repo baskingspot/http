@@ -7,6 +7,7 @@ All notable changes to http are recorded here. The format follows
 
 ### Added
 
+- `h2.engine.direct.Config` adds `idle_timeout`, `total_timeout`, `head_timeout`, and `body_timeout` (#86). All default to zero. Expiry returns `error.Timeout`. @inge4pres proposed the timeouts in #77.
 - `h2.session.Options.reset_budget` limits early request resets per server connection (#85). Zero (the default) disables the limit. @inge4pres proposed the budget in #77.
 - `client.Response.final_url` reports the absolute URL after redirects for
   `Client.send`, `Client.fetch`, and `Client.get`. The client owns the value

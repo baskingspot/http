@@ -683,6 +683,187 @@ test "two handler wakes retain one read and cancellation joins it (RFC 9113 §6.
     try testing.expectEqual(0xa5, read_buffer[0]);
 }
 
+test "direct timeouts cancel a silent read without wait_fd (RFC 9113 §6.1, §6.2)" {
+    const gpa = testing.allocator;
+    var client: http.h2.Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    _ = try client.submitRequest(gpa, &request_fields, false);
+    var request: [1024]u8 = undefined;
+    const len = client.send(&request);
+    const limit: Io.Duration = .fromMilliseconds(100);
+    var read_buffer: [1024]u8 = undefined;
+    var response: [1024]u8 = undefined;
+    for ([_]enum { idle, total, head, body }{ .idle, .total, .head, .body }) |kind| {
+        // Only the head case stops short of a complete field block. The
+        // others hold an active request open without a byte of DATA.
+        const end = if (kind == .head) len - 1 else len;
+        var reader: HeldRead = .init(request[0..end]);
+        var writer: Io.Writer = .fixed(&response);
+        var app: TestApp = .{};
+        try testing.expectError(error.Timeout, engine.serveIo(
+            testing.io,
+            &reader.reader,
+            &writer,
+            app.handler(),
+            .{
+                .allocator = gpa,
+                .read_buffer = &read_buffer,
+                .write_buffer = &.{},
+                .max_streams = 4,
+                .idle_timeout = if (kind == .idle) limit else .zero,
+                .total_timeout = if (kind == .total) limit else .zero,
+                .head_timeout = if (kind == .head) limit else .zero,
+                .body_timeout = if (kind == .body) limit else .zero,
+            },
+        ));
+        try testing.expectEqual(1, reader.reads);
+        try testing.expect(reader.canceled);
+        try testing.expectEqual(0, app.seen);
+    }
+}
+
+const DelayedInput = struct {
+    const Part = struct { delay: Io.Duration, bytes: []const u8 };
+
+    reader: Io.Reader = .{
+        .vtable = &.{ .stream = stream, .readVec = readVec },
+        .buffer = &.{},
+        .seek = 0,
+        .end = 0,
+    },
+    parts: []const Part,
+
+    fn stream(_: *Io.Reader, _: *Io.Writer, _: Io.Limit) Io.Reader.StreamError!usize {
+        unreachable;
+    }
+
+    fn readVec(r: *Io.Reader, data: [][]u8) Io.Reader.Error!usize {
+        const self: *DelayedInput = @alignCast(@fieldParentPtr("reader", r));
+        if (self.parts.len == 0) return error.EndOfStream;
+        const part = self.parts[0];
+        self.parts = self.parts[1..];
+        if (part.delay.nanoseconds != 0) {
+            testing.io.sleep(part.delay, .awake) catch return error.ReadFailed;
+        }
+        @memcpy(data[0][0..part.bytes.len], part.bytes);
+        return part.bytes.len;
+    }
+};
+
+test "direct body timeout starts after the head read (RFC 9113 §6.1, §6.2)" {
+    const gpa = testing.allocator;
+    var client: http.h2.Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    const id = try client.submitRequest(gpa, &request_fields, false);
+    var head: [1024]u8 = undefined;
+    const head_len = client.send(&head);
+    _ = try client.submitData(gpa, id, "body", true);
+    var body: [128]u8 = undefined;
+    const body_len = client.send(&body);
+    // The body would already be late if the driver used its pre-read clock.
+    var reader: DelayedInput = .{ .parts = &.{
+        .{ .delay = .fromMilliseconds(200), .bytes = head[0..head_len] },
+        .{ .delay = .zero, .bytes = body[0..body_len] },
+    } };
+    var response: [1024]u8 = undefined;
+    var writer: Io.Writer = .fixed(&response);
+    var read_buffer: [1024]u8 = undefined;
+    var app: TestApp = .{};
+    try engine.serveIo(testing.io, &reader.reader, &writer, app.handler(), .{
+        .allocator = gpa,
+        .read_buffer = &read_buffer,
+        .write_buffer = &.{},
+        .max_streams = 4,
+        .body_timeout = .fromMilliseconds(100),
+    });
+    try expectBufferedHellos(&client, writer.buffered(), 1);
+}
+
+test "input progress resets idle but not total (RFC 9113 §3.4)" {
+    const gpa = testing.allocator;
+    var client: http.h2.Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    _ = try client.submitRequest(gpa, &request_fields, true);
+    var request: [1024]u8 = undefined;
+    const len = client.send(&request);
+    const parts = [_]DelayedInput.Part{
+        .{ .delay = .fromMilliseconds(100), .bytes = request[0..1] },
+        .{ .delay = .fromMilliseconds(100), .bytes = request[1..2] },
+        .{ .delay = .fromMilliseconds(100), .bytes = request[2..len] },
+    };
+    for ([_]Io.Duration{ .zero, .fromMilliseconds(250) }) |total| {
+        var reader: DelayedInput = .{ .parts = &parts };
+        var response: [1024]u8 = undefined;
+        var writer: Io.Writer = .fixed(&response);
+        var read_buffer: [1024]u8 = undefined;
+        var app: TestApp = .{};
+        const result = engine.serveIo(testing.io, &reader.reader, &writer, app.handler(), .{
+            .allocator = gpa,
+            .read_buffer = &read_buffer,
+            .write_buffer = &.{},
+            .max_streams = 4,
+            .idle_timeout = .fromMilliseconds(200),
+            .total_timeout = total,
+        });
+        if (total.nanoseconds == 0) {
+            try result;
+            try testing.expectEqual(1, app.seen);
+        } else {
+            try testing.expectError(error.Timeout, result);
+            try testing.expectEqual(0, app.seen);
+        }
+    }
+}
+
+const HeldWrite = struct {
+    writer: Io.Writer,
+    canceled: bool = false,
+    calls: usize = 0,
+
+    fn drain(w: *Io.Writer, data: []const []const u8, _: usize) Io.Writer.Error!usize {
+        const self: *HeldWrite = @alignCast(@fieldParentPtr("writer", w));
+        self.calls += 1;
+        var block: Io.Event = .unset;
+        block.waitTimeout(testing.io, testTimeout()) catch |err| {
+            // The writer still owns the borrowed bytes until cancellation returns.
+            std.debug.assert(w.end != 0 or data[0].len != 0);
+            self.canceled = err == error.Canceled;
+            return error.WriteFailed;
+        };
+        unreachable;
+    }
+};
+
+test "the total deadline cancels a blocked SETTINGS write or flush (RFC 9113 §3.4)" {
+    var storage: [1024]u8 = undefined;
+    for ([_][]u8{ &.{}, &storage }) |buffer| {
+        // No buffer blocks in writeAll. A buffer holds all of SETTINGS and
+        // blocks only in flush. Neither path can reach the next read.
+        var sink: HeldWrite = .{ .writer = .{
+            .buffer = buffer,
+            .vtable = &.{ .drain = HeldWrite.drain },
+        } };
+        var reader: Io.Reader = .fixed("");
+        var read_buffer: [1024]u8 = undefined;
+        var app: TestApp = .{};
+        try testing.expectError(error.Timeout, engine.serveIo(
+            testing.io,
+            &reader,
+            &sink.writer,
+            app.handler(),
+            .{
+                .allocator = testing.allocator,
+                .read_buffer = &read_buffer,
+                .write_buffer = &.{},
+                .max_streams = 4,
+                .total_timeout = .fromMilliseconds(100),
+            },
+        ));
+        try testing.expectEqual(1, sink.calls);
+        try testing.expect(sink.canceled);
+    }
+}
+
 test "buffered input is drained before the engine waits on the socket" {
     // The whole request arrives as one TLS-style record: the reader fills its
     // own buffer and returns zero on that turn. The engine's read buffer is

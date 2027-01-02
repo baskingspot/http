@@ -3,12 +3,12 @@
 //! The engine owns the transport loop, not the exchange state. It feeds the
 //! shared `Connection` core, flushes queued output, and waits on reads. One
 //! connection is served at a time; the h2c example adds a thread per
-//! connection. Handler wakes (`Exchange.setDeadline`) are delivered on the
-//! awake clock; the engine's own close deadlines are not enforced, like
-//! `h1.engine.direct`. The separate `stall_timeout` bounds reads that make no
-//! progress.
+//! connection. All deadlines use the awake clock. `Exchange.setDeadline`
+//! wakes a handler. The connection timeouts end the call. The separate
+//! `stall_timeout` bounds a run of empty reads.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -44,8 +44,17 @@ pub const Config = struct {
     /// `serve` sets this from the stream. A TLS caller passes the socket handle.
     /// With a handle, a handler deadline can wake the engine during a read.
     /// The engine waits for the plaintext reader, not for socket readiness.
-    /// With `.none`, the next input delivers the wake.
+    /// With `.none` and no connection timeouts, the next input delivers the wake.
     wait_fd: OptionalFd = .none,
+    /// Time without a nonempty read or a completed output chunk (up to 4 KiB,
+    /// including flush). Partial transport writes do not count. Zero disables it.
+    idle_timeout: Io.Duration = .zero,
+    /// Connection lifetime from the start of `serveIo`. Zero disables it.
+    total_timeout: Io.Duration = .zero,
+    /// Time until the first complete request head. Zero disables it.
+    head_timeout: Io.Duration = .zero,
+    /// Time from each head until END_STREAM or response start. Zero disables it.
+    body_timeout: Io.Duration = .zero,
     /// The longest continuous run of zero-byte reads with nothing buffered
     /// before `serveIo` fails with `error.ReaderStalled`. Any other progress
     /// ends the run. Zero disables the bound.
@@ -78,6 +87,7 @@ pub fn run(
 
         serve(io, stream, handler, config) catch |err| {
             if (err == error.Canceled) return;
+            if (err == error.Timeout) continue;
             handler.vtable.report_error(handler.ptr, err);
             continue;
         };
@@ -103,7 +113,9 @@ pub fn serve(
         if (err == error.ReadFailed) {
             if (reader.err) |cause| if (cause == error.Canceled) return error.Canceled;
         }
-        if (err == error.WriteFailed) {
+        // A drive error can mask cancellation during the final flush. A timeout,
+        // however, cancels the write itself and must not stop the accept loop.
+        if (err != error.Timeout) {
             if (writer.err) |cause| if (cause == error.Canceled) return error.Canceled;
         }
         return err;
@@ -114,10 +126,14 @@ pub fn serve(
 /// TLS seam: a `tls_std` server hands its reader and writer here, and the h2
 /// session runs over decrypted bytes.
 ///
-/// With `wait_fd` set, `Exchange.setDeadline` requires `Io.concurrent` and a
-/// cancelable reader that can run alongside the writer. `tls_std` supports
-/// this. A handler wake leaves the read in flight. The engine joins it before
-/// it returns. Without `wait_fd`, the next input delivers the wake.
+/// Timed I/O requires `Io.concurrent` and cancelable transport operations.
+/// A handler wake leaves one read in flight, so the reader must support a
+/// concurrent writer. `tls_std` supports this. Without `wait_fd` or connection
+/// timeouts, the next input delivers the wake.
+///
+/// A connection timeout cancels the transport tasks and returns `error.Timeout`.
+/// The engine joins all tasks before it returns. The caller owns transport
+/// teardown. Do not flush the writer again after a timeout.
 ///
 /// A run of empty reads that lasts for `stall_timeout` causes
 /// `error.ReaderStalled`. Signal end of input with `error.EndOfStream`.
@@ -129,7 +145,7 @@ pub fn serveIo(
     config: Config,
 ) !void {
     if (config.read_buffer.len == 0) return error.NoBuffer;
-
+    const started: Io.Timestamp = .now(io, .awake);
     var conn: Connection = try .init(.{
         .allocator = config.allocator,
         .handler = handler,
@@ -138,39 +154,50 @@ pub fn serveIo(
         .arena_retain_bytes = config.common.arena_retain_bytes,
         .session = config.session,
         .body_mode = config.body_mode,
+        .head_timeout = config.head_timeout,
+        .body_timeout = config.body_timeout,
     });
     defer conn.deinit();
+    conn.start(started);
 
+    var timers: Timers = .{ .config = &config, .started = started, .last_active = started };
     var pending: PendingRead = .init;
     defer pending.cancel(io);
     var out_buffer: [4096]u8 = undefined;
     var input: []const u8 = &.{};
     var stall_at: ?Io.Timestamp = null;
-    const can_wait = config.wait_fd.get() != null;
+    const can_wait = config.wait_fd.get() != null or timers.enabled();
 
     while (true) {
         try io.checkCancel();
+        const now: Io.Timestamp = .now(io, .awake);
+        try checkDeadline(timers.closeAt(&conn), now);
         if (input.len != 0) {
             const consumed = conn.receive(input);
             if (consumed == 0) return error.InputFull;
             input = input[consumed..];
         }
-        const progress = conn.drive(.now(io, .awake)) catch |err| {
-            _ = flush(&conn, writer, &out_buffer) catch |flush_err| {
-                _ = @errorName(flush_err);
+        const progress = conn.drive(now) catch |err| {
+            // A failed final flush can leave the transport unsafe to reuse.
+            _ = timers.flush(io, &conn, writer, &out_buffer) catch |flush_err| switch (flush_err) {
+                error.Canceled, error.Timeout => return flush_err,
+                else => return err,
             };
             return err;
         };
-        const wrote = try flush(&conn, writer, &out_buffer);
+        const wrote = try timers.flush(io, &conn, writer, &out_buffer);
         if (conn.isClosed()) return;
         // Sending unparks handlers. Give them a turn before the next read.
         if (progress or wrote) stall_at = null;
         if (input.len != 0 or wrote) continue;
 
-        const until = if (can_wait) earlier(conn.wakeDeadline(), stall_at) else null;
+        const close_at = timers.closeAt(&conn);
+        const wake_at = if (can_wait) earlier(conn.wakeDeadline(), stall_at) else null;
+        const until = earlier(close_at, wake_at);
         const n = pending.read(io, reader, config.read_buffer, until) catch |err| switch (err) {
             error.EndOfStream => return,
             error.Timeout => {
+                try checkDeadline(close_at, .now(io, .awake));
                 if (stall_at) |at| {
                     if (at.nanoseconds == until.?.nanoseconds) return error.ReaderStalled;
                 }
@@ -179,16 +206,19 @@ pub fn serveIo(
             },
             else => return err,
         };
+        // A late read cannot extend the idle deadline or clear a head/body limit.
+        const after: Io.Timestamp = .now(io, .awake);
+        try checkDeadline(close_at, after);
         if (n == 0) {
-            const now: Io.Timestamp = .now(io, .awake);
             if (stall_at) |at| {
-                if (now.nanoseconds >= at.nanoseconds) return error.ReaderStalled;
+                if (after.nanoseconds >= at.nanoseconds) return error.ReaderStalled;
             } else if (config.stall_timeout.nanoseconds > 0) {
-                stall_at = now.addDuration(config.stall_timeout);
+                stall_at = after.addDuration(config.stall_timeout);
             }
-            if (can_wait) try retryAfterEmptyRead(io, now, earlier(conn.wakeDeadline(), stall_at));
+            if (can_wait) try retryAfterEmptyRead(io, after, earlier(until, stall_at));
             continue;
         }
+        timers.last_active = after;
         stall_at = null;
         input = config.read_buffer[0..n];
     }
@@ -274,14 +304,74 @@ fn retryAfterEmptyRead(io: Io, now: Io.Timestamp, until: ?Io.Timestamp) !void {
     if (retry.nanoseconds > now.nanoseconds) try retry.withClock(.awake).wait(io);
 }
 
-fn flush(conn: *Connection, w: *Io.Writer, out: []u8) !bool {
-    var wrote = false;
-    while (true) {
-        const n = conn.send(out);
-        if (n == 0) break;
-        wrote = true;
-        try w.writeAll(out[0..n]);
+const Timers = struct {
+    config: *const Config,
+    started: Io.Timestamp,
+    last_active: Io.Timestamp,
+
+    fn enabled(self: *const Timers) bool {
+        return self.config.idle_timeout.nanoseconds > 0 or
+            self.config.total_timeout.nanoseconds > 0 or
+            self.config.head_timeout.nanoseconds > 0 or
+            self.config.body_timeout.nanoseconds > 0;
     }
+
+    fn closeAt(self: *const Timers, conn: *const Connection) ?Io.Timestamp {
+        const config = self.config;
+        var at: ?Io.Timestamp = null;
+        if (config.head_timeout.nanoseconds > 0 or config.body_timeout.nanoseconds > 0) {
+            at = conn.deadline();
+        }
+        if (config.total_timeout.nanoseconds > 0) {
+            at = earlier(at, self.started.addDuration(config.total_timeout));
+        }
+        if (config.idle_timeout.nanoseconds > 0) {
+            at = earlier(at, self.last_active.addDuration(config.idle_timeout));
+        }
+        return at;
+    }
+
+    fn flush(self: *Timers, io: Io, conn: *Connection, w: *Io.Writer, out: []u8) !bool {
+        if (!conn.hasPendingOutput()) return false;
+        while (conn.hasPendingOutput()) {
+            const until = self.closeAt(conn);
+            const n = conn.send(out);
+            assert(n != 0);
+            if (until) |at| {
+                try writeBefore(io, w, out[0..n], at);
+                const after: Io.Timestamp = .now(io, .awake);
+                try checkDeadline(at, after);
+                self.last_active = after;
+            } else {
+                try w.writeAll(out[0..n]);
+                if (!conn.hasPendingOutput()) try w.flush();
+            }
+        }
+        return true;
+    }
+};
+
+fn checkDeadline(until: ?Io.Timestamp, now: Io.Timestamp) !void {
+    if (until) |at| {
+        if (now.nanoseconds >= at.nanoseconds) return error.Timeout;
+    }
+}
+
+/// A writable socket can still block in either `writeAll` or `flush`. The
+/// task borrows only the writer and one output slice, never the connection.
+fn writeBefore(io: Io, w: *Io.Writer, bytes: []const u8, until: Io.Timestamp) !void {
+    try checkDeadline(until, .now(io, .awake));
+    var done: Io.Event = .unset;
+    var task = try io.concurrent(writeTask, .{ io, w, bytes, &done });
+    errdefer task.cancel(io) catch |err| {
+        _ = @errorName(err);
+    };
+    try done.waitTimeout(io, .{ .deadline = until.withClock(.awake) });
+    try task.await(io);
+}
+
+fn writeTask(io: Io, w: *Io.Writer, bytes: []const u8, done: *Io.Event) Io.Writer.Error!void {
+    defer done.set(io);
+    try w.writeAll(bytes);
     try w.flush();
-    return wrote;
 }
