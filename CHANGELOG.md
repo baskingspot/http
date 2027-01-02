@@ -23,6 +23,7 @@ All notable changes to http are recorded here. The format follows
 
 ### Fixed
 
+- `h2.Session` sends only one `RST_STREAM` for repeated DATA after both sides send `END_STREAM`. Each frame still returns connection credit.
 - `h2.Session` sends `GOAWAY` with `STREAM_CLOSED` instead of `RST_STREAM` for late DATA or HEADERS after a known peer reset.
 - `h2.Session` keeps the connection open after `REFUSED_STREAM` and sends no second reset for late DATA, HEADERS, PRIORITY, or WINDOW_UPDATE frames (#84).
 - `Client.send` retries a reused connection once on a fresh dial when an idle

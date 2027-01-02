@@ -1674,13 +1674,22 @@ pub const Session = struct {
         // onHeaders records a refusal before HPACK finishes. Otherwise,
         // never reply after a reset in either direction (§5.4, §6.4).
         // An evicted closure no longer proves that neither side reset it.
+        var ended: ?*Closed = null;
         if (code != .refused_stream and !self.streams.contains(id) and self.isClosedStream(id)) {
-            if (self.closedReason(id) != .end_stream) return null;
+            const index = self.closedIndex(id) orelse return null;
+            if (self.closed[index].reason != .end_stream) return null;
+            ended = &self.closed[index];
         }
 
         var payload: [4]u8 = undefined;
         mem.writeInt(u32, &payload, @backingInt(code), .big);
         try self.appendFrame(allocator, .rst_stream, 0, id, &payload);
+        if (ended) |entry| {
+            // Both sides already ended. Record the reset in the same slot
+            // only after it reaches the queue (§5.4.2).
+            entry.reason = .local_reset;
+            return null;
+        }
         if (self.removeStream(id, .local_reset) == null) return null;
         return .{ .reset = .{ .stream_id = id, .code = code, .origin = .local } };
     }
@@ -2479,7 +2488,7 @@ test "the nginx2root window sequence cannot overrun the send window" {
     try testing.expect(server.isClosed());
 }
 
-test "a closed stream rejects DATA with STREAM_CLOSED" {
+test "a closed stream rejects DATA with STREAM_CLOSED only once (RFC 9113 §5.4.2, §6.1)" {
     var client: Session = try .init(testing.allocator, .{ .role = .client });
     defer client.deinit(testing.allocator);
     var server: Session = try .init(testing.allocator, .{ .role = .server });
@@ -2493,26 +2502,29 @@ test "a closed stream rejects DATA with STREAM_CLOSED" {
     try transfer(&server, &client);
     _ = (try client.nextEvent(testing.allocator)).?;
 
-    var raw: [32]u8 = undefined;
-    var writer: frame.Writer = .init(&raw);
-    try writer.begin(.data, 0, id);
-    try writer.bytes("x");
-    writer.end();
-    _ = server.receive(writer.written());
-    try testing.expect((try server.nextEvent(testing.allocator)) == null);
+    const padded = "\x02x\x00\x00";
+    for (0..2) |index| {
+        try client.appendFrame(testing.allocator, .data, frame.flags.padded, id, padded);
+        try transfer(&client, &server);
+        try testing.expectEqual(@as(?Event, null), try server.nextEvent(testing.allocator));
 
-    var out: [13]u8 = undefined;
-    const parsed = try takeFrame(&server, &out);
-    const body = try frame.body(parsed.header, parsed.payload);
-    try testing.expectEqual(frame.FrameType.rst_stream, parsed.header.type);
-    try testing.expectEqual(frame.ErrorCode.stream_closed, body.rst_stream.error_code);
-
-    const update = try takeFrame(&server, &out);
-    const update_body = try frame.body(update.header, update.payload);
-    try testing.expectEqual(frame.FrameType.window_update, update.header.type);
-    try testing.expectEqual(@as(u31, 0), update.header.stream_id);
-    try testing.expectEqual(@as(u31, 1), update_body.window_update.increment);
-    try testing.expectEqual(@as(i64, 65_535), server.conn_recv.available);
+        var out: [13]u8 = undefined;
+        if (index == 0) {
+            const reset = try takeFrame(&server, &out);
+            try testing.expectEqual(frame.FrameType.rst_stream, reset.header.type);
+            try testing.expectEqual(id, reset.header.stream_id);
+            const body = try frame.body(reset.header, reset.payload);
+            try testing.expectEqual(frame.ErrorCode.stream_closed, body.rst_stream.error_code);
+        }
+        // Both frames consume connection credit, including their padding.
+        const update = try takeFrame(&server, &out);
+        const body = try frame.body(update.header, update.payload);
+        try testing.expectEqual(frame.FrameType.window_update, update.header.type);
+        try testing.expectEqual(@as(u31, 0), update.header.stream_id);
+        try testing.expectEqual(padded.len, body.window_update.increment);
+        try testing.expectEqual(@as(i64, 65_535), server.conn_recv.available);
+        try testing.expect(!server.hasPendingOutput());
+    }
 }
 
 test "a refused stream returns DATA credit without a second reset (RFC 9113 §5.4.2)" {
