@@ -11,7 +11,6 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const posix = std.posix;
 
 const OptionalFd = @import("stdx").posix.OptionalFd;
 
@@ -42,12 +41,10 @@ pub const Config = struct {
     /// `.buffered` runs the handler on the complete body. `.stream` runs it on
     /// the request head, so it can answer before END_STREAM.
     body_mode: BodyMode = .buffered,
-    /// The transport socket, when the engine can wait on it. A handler that
-    /// parks with `Exchange.setDeadline` is woken at that time even if the
-    /// peer sends nothing: the read waits on this fd only until the earliest
-    /// armed wake. `.none` keeps the plain blocking read, where a wake arrives
-    /// together with the next input. `serve` sets it from the stream; a TLS
-    /// caller passes the transport's socket handle.
+    /// `serve` sets this from the stream. A TLS caller passes the socket handle.
+    /// With a handle, a handler deadline can wake the engine during a read.
+    /// The engine waits for the plaintext reader, not for socket readiness.
+    /// With `.none`, the next input delivers the wake.
     wait_fd: OptionalFd = .none,
     /// The longest continuous run of zero-byte reads with nothing buffered
     /// before `serveIo` fails with `error.ReaderStalled`. Any other progress
@@ -80,6 +77,7 @@ pub fn run(
         defer stream.close(io);
 
         serve(io, stream, handler, config) catch |err| {
+            if (err == error.Canceled) return;
             handler.vtable.report_error(handler.ptr, err);
             continue;
         };
@@ -101,24 +99,28 @@ pub fn serve(
     var writer = stream.writer(io, config.write_buffer);
     var waited = config;
     waited.wait_fd = .init(stream.socket.handle);
-    try serveIo(io, &reader.interface, &writer.interface, handler, waited);
+    serveIo(io, &reader.interface, &writer.interface, handler, waited) catch |err| {
+        if (err == error.ReadFailed) {
+            if (reader.err) |cause| if (cause == error.Canceled) return error.Canceled;
+        }
+        if (err == error.WriteFailed) {
+            if (writer.err) |cause| if (cause == error.Canceled) return error.Canceled;
+        }
+        return err;
+    };
 }
 
 /// Serve one connection over an already-open reader/writer pair. This is the
 /// TLS seam: a `tls_std` server hands its reader and writer here, and the h2
 /// session runs over decrypted bytes.
 ///
-/// A handler that parks with `Exchange.setDeadline` is woken at that time:
-/// with `wait_fd` set the read waits on the socket only until the earliest
-/// wake, and the clock drives the rest. Bytes the reader already holds are fed
-/// to the connection before either wait or read touches the transport, because
-/// the socket cannot report them. Without `wait_fd`, a wake arrives with the
-/// next input, because the plain read has no timeout. This call blocks until
-/// the connection ends. A zero-byte read with an empty reader buffer reads
-/// again. If that run lasts for `stall_timeout`, the call fails with
-/// `error.ReaderStalled`. Without `wait_fd`, a continuous run of empty reads
-/// busy-spins until the bound expires. Signal end of input with
-/// `error.EndOfStream`.
+/// With `wait_fd` set, `Exchange.setDeadline` requires `Io.concurrent` and a
+/// cancelable reader that can run alongside the writer. `tls_std` supports
+/// this. A handler wake leaves the read in flight. The engine joins it before
+/// it returns. Without `wait_fd`, the next input delivers the wake.
+///
+/// A run of empty reads that lasts for `stall_timeout` causes
+/// `error.ReaderStalled`. Signal end of input with `error.EndOfStream`.
 pub fn serveIo(
     io: Io,
     reader: *Io.Reader,
@@ -139,99 +141,56 @@ pub fn serveIo(
     });
     defer conn.deinit();
 
+    var pending: PendingRead = .init;
+    defer pending.cancel(io);
     var out_buffer: [4096]u8 = undefined;
-    var stall_started: ?Io.Timestamp = null;
+    var input: []const u8 = &.{};
+    var stall_at: ?Io.Timestamp = null;
+    const can_wait = config.wait_fd.get() != null;
 
     while (true) {
-        const now: Io.Timestamp = .now(io, .awake);
-        const made_progress = conn.drive(now) catch |err| {
-            flush(&conn, writer, &out_buffer) catch |flush_err| {
+        try io.checkCancel();
+        if (input.len != 0) {
+            const consumed = conn.receive(input);
+            if (consumed == 0) return error.InputFull;
+            input = input[consumed..];
+        }
+        const progress = conn.drive(.now(io, .awake)) catch |err| {
+            _ = flush(&conn, writer, &out_buffer) catch |flush_err| {
                 _ = @errorName(flush_err);
             };
             return err;
         };
-        if (made_progress) stall_started = null;
-        if (try flushAndReport(&conn, writer, &out_buffer)) stall_started = null;
-        if (try conn.drive(now)) {
-            stall_started = null;
+        const wrote = try flush(&conn, writer, &out_buffer);
+        if (conn.isClosed()) return;
+        // Sending unparks handlers. Give them a turn before the next read.
+        if (progress or wrote) stall_at = null;
+        if (input.len != 0 or wrote) continue;
+
+        const until = if (can_wait) earlier(conn.wakeDeadline(), stall_at) else null;
+        const n = pending.read(io, reader, config.read_buffer, until) catch |err| switch (err) {
+            error.EndOfStream => return,
+            error.Timeout => {
+                if (stall_at) |at| {
+                    if (at.nanoseconds == until.?.nanoseconds) return error.ReaderStalled;
+                }
+                stall_at = null;
+                continue;
+            },
+            else => return err,
+        };
+        if (n == 0) {
+            const now: Io.Timestamp = .now(io, .awake);
+            if (stall_at) |at| {
+                if (now.nanoseconds >= at.nanoseconds) return error.ReaderStalled;
+            } else if (config.stall_timeout.nanoseconds > 0) {
+                stall_at = now.addDuration(config.stall_timeout);
+            }
+            if (can_wait) try retryAfterEmptyRead(io, now, earlier(conn.wakeDeadline(), stall_at));
             continue;
         }
-        if (conn.isClosed()) {
-            try flush(&conn, writer, &out_buffer);
-            return;
-        }
-
-        // Serve the bytes the reader already holds before touching the
-        // socket. A buffered reader hands those out of its own buffer, so
-        // neither a wait nor a transport read may come first: the socket
-        // cannot report them, and `readVec` blocks in the transport for the
-        // rest of the caller's buffer after copying what it had.
-        var n = takeBuffered(reader, config.read_buffer);
-        if (n == 0) {
-            // A parked handler armed a wake time. Wait for input or that time,
-            // whichever comes first, so the wake is delivered without cross
-            // traffic on the connection.
-            if (try waitOrWake(io, &conn, config.wait_fd)) {
-                stall_started = null;
-                continue;
-            }
-
-            var vecs: [1][]u8 = .{config.read_buffer};
-            n = reader.readVec(&vecs) catch |err| switch (err) {
-                error.EndOfStream => return,
-                error.ReadFailed => return err,
-            };
-            if (n == 0) {
-                // A buffered reader can fill its own buffer and return zero.
-                const take = takeBuffered(reader, config.read_buffer);
-                if (take == 0) {
-                    const current: Io.Timestamp = .now(io, .awake);
-                    if (stall_started) |began| {
-                        if (config.stall_timeout.nanoseconds > 0) {
-                            const elapsed = began.durationTo(current);
-                            if (elapsed.nanoseconds >= config.stall_timeout.nanoseconds) {
-                                return error.ReaderStalled;
-                            }
-                        }
-                    } else {
-                        stall_started = current;
-                    }
-                    if (config.wait_fd.get()) |fd| {
-                        try waitForStalledInput(
-                            io,
-                            &conn,
-                            fd,
-                            stall_started.?,
-                            config.stall_timeout,
-                        );
-                    }
-                    continue;
-                }
-                n = take;
-            }
-        }
-        stall_started = null;
-
-        var offset: usize = 0;
-        while (offset < n) {
-            const consumed = conn.receive(config.read_buffer[offset..n]);
-            if (consumed == 0) {
-                if (conn.isClosed()) try flush(&conn, writer, &out_buffer);
-                return error.InputFull;
-            }
-            offset += consumed;
-
-            _ = conn.drive(now) catch |err| {
-                flush(&conn, writer, &out_buffer) catch |flush_err| {
-                    _ = @errorName(flush_err);
-                };
-                return err;
-            };
-            if (conn.isClosed()) {
-                try flush(&conn, writer, &out_buffer);
-                return;
-            }
-        }
+        stall_at = null;
+        input = config.read_buffer[0..n];
     }
 }
 
@@ -247,78 +206,75 @@ fn takeBuffered(reader: *Io.Reader, read_buffer: []u8) usize {
     return take;
 }
 
-/// Wait for the earliest handler wake without missing input. True means the
-/// wait ended at the wake time, or the wake is already due: the caller loops
-/// and `drive` delivers it. False means input is waiting, or no wake is armed
-/// or no fd was given, and the caller takes the plain blocking read.
-fn waitOrWake(io: Io, conn: *Connection, fd: OptionalFd) !bool {
-    const wake_at = conn.wakeDeadline() orelse return false;
-    const fd_value = fd.get() orelse return false;
-    const current: Io.Timestamp = .now(io, .awake);
-    if (current.nanoseconds >= wake_at.nanoseconds) return true;
-    return !(try pollInput(fd_value, wake_at, current));
-}
+/// TLS can hold plaintext or whole records outside `Reader.buffered()`. Only
+/// a read can tell. A timer must not discard a read that races the wake.
+const PendingRead = struct {
+    done: Io.Event,
+    task: ?Io.Future(Io.Reader.Error!usize),
 
-/// Wait for input after an empty read. A handler wake still runs first. An
-/// infinite poll is correct only when the caller disabled the stall bound.
-fn waitForStalledInput(
-    io: Io,
-    conn: *Connection,
-    fd: posix.fd_t,
-    stall_started: Io.Timestamp,
-    timeout: Io.Duration,
-) !void {
-    const current: Io.Timestamp = .now(io, .awake);
-    const wake_at = conn.wakeDeadline();
-    if (wake_at) |at| {
-        if (current.nanoseconds >= at.nanoseconds) return;
-    }
+    const init: PendingRead = .{ .done = .unset, .task = null };
 
-    var wait_at: ?Io.Timestamp = null;
-    var wait_for_stall = false;
-    if (timeout.nanoseconds > 0) {
-        const stall_at = stall_started.addDuration(timeout);
-        if (current.nanoseconds >= stall_at.nanoseconds) return error.ReaderStalled;
-        wait_at = stall_at;
-        wait_for_stall = true;
-    }
-    if (wake_at) |at| {
-        if (wait_at == null or at.nanoseconds < wait_at.?.nanoseconds) {
-            wait_at = at;
-            wait_for_stall = false;
+    fn cancel(self: *PendingRead, io: Io) void {
+        if (self.task) |*task| {
+            // The connection ends here. Join before the caller reuses the buffer.
+            _ = task.cancel(io) catch return;
         }
     }
-    if (try pollInput(fd, wait_at, current)) return;
-    if (wait_for_stall) return error.ReaderStalled;
-}
 
-/// True means input or a hangup is ready. False means the deadline expired.
-fn pollInput(fd: posix.fd_t, deadline: ?Io.Timestamp, current: Io.Timestamp) !bool {
-    var ms: i32 = -1;
-    if (deadline) |at| {
-        const remaining = at.nanoseconds - current.nanoseconds;
-        const bounded: u64 = @intCast(@min(remaining, std.math.maxInt(i64)));
-        ms = @intCast(@min(
-            (bounded + std.time.ns_per_ms - 1) / std.time.ns_per_ms,
-            std.math.maxInt(i32),
-        ));
+    fn read(
+        self: *PendingRead,
+        io: Io,
+        reader: *Io.Reader,
+        buffer: []u8,
+        until: ?Io.Timestamp,
+    ) !usize {
+        if (until) |at| {
+            if (Io.Timestamp.now(io, .awake).nanoseconds >= at.nanoseconds) return error.Timeout;
+        }
+        if (self.task == null) {
+            // `readVec` can block for more after it copies a short buffered tail.
+            const buffered = takeBuffered(reader, buffer);
+            if (buffered != 0) return buffered;
+            if (until == null) return readOnce(reader, buffer);
+            self.done.reset();
+            self.task = try io.concurrent(readTask, .{ io, reader, buffer, &self.done });
+        }
+        // Only the task touches the reader and its destination until the join.
+        const timeout: Io.Timeout = if (until) |at|
+            .{ .deadline = at.withClock(.awake) }
+        else
+            .none;
+        try self.done.waitTimeout(io, timeout);
+        const result = self.task.?.await(io);
+        self.task = null;
+        return result;
     }
-    var fds = [_]posix.pollfd{.{
-        .fd = fd,
-        .events = posix.POLL.IN,
-        .revents = 0,
-    }};
-    _ = try posix.poll(&fds, ms);
-    return fds[0].revents & (posix.POLL.IN |
-        posix.POLL.HUP |
-        posix.POLL.ERR) != 0;
+
+    fn readTask(io: Io, reader: *Io.Reader, buffer: []u8, done: *Io.Event) Io.Reader.Error!usize {
+        defer done.set(io);
+        return readOnce(reader, buffer);
+    }
+
+    fn readOnce(reader: *Io.Reader, buffer: []u8) Io.Reader.Error!usize {
+        var vecs: [1][]u8 = .{buffer};
+        const n = try reader.readVec(&vecs);
+        return if (n == 0) takeBuffered(reader, buffer) else n;
+    }
+};
+
+fn earlier(a: ?Io.Timestamp, b: ?Io.Timestamp) ?Io.Timestamp {
+    const left = a orelse return b;
+    const right = b orelse return left;
+    return if (left.nanoseconds <= right.nanoseconds) left else right;
 }
 
-fn flush(conn: *Connection, w: *Io.Writer, out: []u8) !void {
-    _ = try flushAndReport(conn, w, out);
+/// Only an empty refill needs a retry delay. Ordinary socket reads sleep in `Io`.
+fn retryAfterEmptyRead(io: Io, now: Io.Timestamp, until: ?Io.Timestamp) !void {
+    const retry = earlier(now.addDuration(.fromMilliseconds(10)), until).?;
+    if (retry.nanoseconds > now.nanoseconds) try retry.withClock(.awake).wait(io);
 }
 
-fn flushAndReport(conn: *Connection, w: *Io.Writer, out: []u8) !bool {
+fn flush(conn: *Connection, w: *Io.Writer, out: []u8) !bool {
     var wrote = false;
     while (true) {
         const n = conn.send(out);

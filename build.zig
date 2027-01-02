@@ -191,6 +191,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "http", .module = mod },
                 .{ .name = "tls", .module = dep.module("tls") },
                 .{ .name = "tls_nonblocking", .module = dep.module("tls_nonblocking") },
+                .{ .name = "tls_std", .module = dep.module("tls_std") },
                 .{ .name = "stdx", .module = stdx.module("stdx") },
             },
         });

@@ -113,6 +113,7 @@ const BodyPumpApp = struct {
     received: usize = 0,
     expiries: usize = 0,
     max_expiries: usize = 4,
+    two_wakes: ?*Io.Event = null,
     finished: bool = false,
 
     fn handler(self: *BodyPumpApp) Handler {
@@ -130,7 +131,12 @@ const BodyPumpApp = struct {
         while (true) {
             const chunk = exchange.request_body.?.next() catch |err| switch (err) {
                 error.Pending => {
-                    if (exchange.wake == .expired) self.expiries += 1;
+                    if (exchange.wake == .expired) {
+                        self.expiries += 1;
+                        if (self.expiries == 2) {
+                            if (self.two_wakes) |event| event.set(testing.io);
+                        }
+                    }
                     if (self.expiries > self.max_expiries) {
                         // The engine went back to the socket with request bytes
                         // still in the reader: answer with the prefix, so the
@@ -560,7 +566,7 @@ test "a reader that returns zero forever stalls" {
     try testing.expectEqual(0, app.seen);
 }
 
-test "wait_fd polls for the remaining stall budget" {
+test "wait_fd limits the empty-read delay to the remaining stall budget" {
     const address: Io.net.IpAddress = try .parseLiteral("127.0.0.1:0");
     var listener = try address.listen(testing.io, .{ .mode = .stream, .reuse_address = true });
     defer listener.deinit(testing.io);
@@ -593,6 +599,88 @@ test "wait_fd polls for the remaining stall budget" {
         },
     ));
     try testing.expectEqual(1, source.reads);
+}
+
+/// A reader that cannot complete until the connection cancels it. Its last
+/// write to the borrowed destination must precede the return from `serveIo`.
+const HeldRead = struct {
+    reader: Io.Reader,
+    started: Io.Event = .unset,
+    canceled: bool = false,
+    reads: usize = 0,
+
+    fn init(request: []u8) HeldRead {
+        return .{ .reader = .{
+            .buffer = request,
+            .seek = 0,
+            .end = request.len,
+            .vtable = &.{ .stream = stream, .readVec = readVec },
+        } };
+    }
+
+    fn stream(_: *Io.Reader, _: *Io.Writer, _: Io.Limit) Io.Reader.StreamError!usize {
+        unreachable;
+    }
+
+    fn readVec(r: *Io.Reader, data: [][]u8) Io.Reader.Error!usize {
+        const self: *HeldRead = @alignCast(@fieldParentPtr("reader", r));
+        self.reads += 1;
+        self.started.set(testing.io);
+        var block: Io.Event = .unset;
+        block.waitTimeout(testing.io, testTimeout()) catch |err| {
+            self.canceled = err == error.Canceled;
+            data[0][0] = 0xa5;
+            return error.ReadFailed;
+        };
+        unreachable;
+    }
+};
+
+fn testTimeout() Io.Timeout {
+    return .{ .duration = .{ .raw = .fromSeconds(3), .clock = .awake } };
+}
+
+test "two handler wakes retain one read and cancellation joins it (RFC 9113 §6.1)" {
+    const io = testing.io;
+    var client: http.h2.Session = try .init(testing.allocator, .{ .role = .client });
+    defer client.deinit(testing.allocator);
+    _ = try client.submitRequest(testing.allocator, &request_fields, false);
+    var request: [1024]u8 = undefined;
+    const len = client.send(&request);
+    var reader: HeldRead = .init(request[0..len]);
+    const address: Io.net.IpAddress = try .parseLiteral("127.0.0.1:0");
+    var listener = try address.listen(io, .{ .mode = .stream });
+    defer listener.deinit(io);
+    const socket = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer socket.close(io);
+    const peer = try listener.accept(io);
+    defer peer.close(io);
+
+    var two_wakes: Io.Event = .unset;
+    var app: BodyPumpApp = .{ .storage = &.{}, .two_wakes = &two_wakes };
+    var read_buffer: [1024]u8 = undefined;
+    var response: [1024]u8 = undefined;
+    var writer: Io.Writer = .fixed(&response);
+    var serving = try io.concurrent(engine.serveIo, .{
+        io, &reader.reader, &writer, app.handler(),
+        .{
+            .allocator = testing.allocator,
+            .read_buffer = &read_buffer,
+            .write_buffer = &.{},
+            .max_streams = 4,
+            .body_mode = .stream,
+            .wait_fd = .init(peer.socket.handle),
+        },
+    });
+    errdefer serving.cancel(io) catch |err| {
+        _ = @errorName(err);
+    };
+    try reader.started.waitTimeout(io, testTimeout());
+    try two_wakes.waitTimeout(io, testTimeout());
+    try testing.expectError(error.Canceled, serving.cancel(io));
+    try testing.expectEqual(1, reader.reads);
+    try testing.expect(reader.canceled);
+    try testing.expectEqual(0xa5, read_buffer[0]);
 }
 
 test "buffered input is drained before the engine waits on the socket" {

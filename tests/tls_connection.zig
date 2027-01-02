@@ -22,6 +22,7 @@ const tls = @import("tls");
 const ServerHandshake = tls.ServerHandshake;
 const tls_nonblocking = @import("tls_nonblocking");
 const Server = tls_nonblocking.Server;
+const tls_std = @import("tls_std");
 
 /// 2027-01-01T00:00:00Z, inside the fixtures' validity window.
 const now_sec: i64 = 1_798_761_600;
@@ -320,6 +321,177 @@ test "the connection reads and writes plaintext over TLS" {
     var again: [6]u8 = undefined;
     try r.readSliceAll(&again);
     try testing.expectEqualStrings("second", &again);
+}
+
+/// Split the gRPC prefix across two DATA frames in a single TLS record. The
+/// direct engine takes only the first frame on its first read. No further
+/// client writes can wake it until it answers the request.
+const TlsBody = struct {
+    const Handler = http.h2.engine.Handler;
+    const message = "\x00\x00\x00\x00\x05hello";
+    const split = 3;
+
+    server: tls_std.Server = undefined,
+    received: usize = 0,
+    pending: bool = false,
+    expired: bool = false,
+
+    fn handle(ptr: *anyopaque, exchange: *http.h2.engine.Exchange) anyerror!void {
+        const self: *TlsBody = @ptrCast(@alignCast(ptr));
+        if (exchange.wake == .expired) {
+            self.expired = true;
+            return exchange.respond(.{ .status = .request_timeout }, "");
+        }
+        while (true) {
+            const chunk = exchange.request_body.?.next() catch |err| switch (err) {
+                error.Pending => {
+                    if (!self.pending) {
+                        try testing.expectEqual(split, self.received);
+                        try testing.expectEqual(0, self.server.reader().bufferedLen());
+                        try testing.expect(self.server.hasBuffered());
+                        var fds = [_]std.posix.pollfd{.{
+                            .fd = self.server.socketHandle(),
+                            .events = std.posix.POLL.IN,
+                            .revents = 0,
+                        }};
+                        try testing.expectEqual(0, try std.posix.poll(&fds, 0));
+                        self.pending = true;
+                        const wake = Io.Clock.now(.awake, testing.io).addDuration(.fromSeconds(1));
+                        exchange.setDeadline(try .init(try .fromStd(wake)));
+                    }
+                    return exchange.waitForProgress();
+                },
+                error.EndOfStream => return exchange.respond(.{ .status = .ok }, ""),
+                else => return err,
+            };
+            try testing.expect(chunk.data.len <= message.len - self.received);
+            const expected = message[self.received..][0..chunk.data.len];
+            try testing.expectEqualSlices(u8, expected, chunk.data);
+            self.received += chunk.data.len;
+        }
+    }
+
+    fn serve(
+        self: *TlsBody,
+        stream: Io.net.Stream,
+        leaf: []const u8,
+        signer: tls.signature.Signer,
+        first: usize,
+    ) !void {
+        var scratch: tls_std.Server.Scratch = .init;
+        try self.server.accept(testing.io, stream, .{
+            .cert_chain = &.{leaf},
+            .signer = signer,
+            .alpn = &.{"h2"},
+        }, &scratch);
+        defer self.server.deinit();
+        var storage: [1024]u8 = undefined;
+        try http.h2.engine.direct.serveIo(testing.io, self.server.reader(), self.server.writer(), .{
+            .ptr = self,
+            .vtable = &.{
+                .handle = handle,
+                .complete = Handler.noopComplete,
+                .report_error = Handler.noopReportError,
+                .policy_response = Handler.defaultPolicyResponse,
+            },
+        }, .{
+            .allocator = testing.allocator,
+            .read_buffer = storage[0..first],
+            .write_buffer = &.{},
+            .max_streams = 4,
+            .body_mode = .stream,
+            .wait_fd = .init(self.server.socketHandle()),
+        });
+    }
+};
+
+test "direct TLS reads pending DATA before the handler deadline (RFC 9113 §6.1)" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var session: http.h2.Session = try .init(gpa, .{ .role = .client });
+    defer session.deinit(gpa);
+    const id = try session.submitRequest(gpa, &.{
+        .{ .name = ":method", .value = "POST" },
+        .{ .name = ":scheme", .value = "https" },
+        .{ .name = ":authority", .value = "ztls.server.test" },
+        .{ .name = ":path", .value = "/probe.Probe/Ping" },
+        .{ .name = "content-type", .value = "application/grpc" },
+        .{ .name = "grpc-timeout", .value = "1S" },
+    }, false);
+    _ = try session.submitData(gpa, id, TlsBody.message[0..TlsBody.split], false);
+    const first = session.queuedOutput();
+    _ = try session.submitData(gpa, id, TlsBody.message[TlsBody.split..], true);
+    var bytes: [1024]u8 = undefined;
+    const len = session.send(&bytes);
+    try testing.expect(!session.hasPendingOutput());
+
+    const leaf = try derAlloc(gpa, leaf_b64);
+    defer gpa.free(leaf);
+    var scalar: [32]u8 = undefined;
+    try std.base64.standard.Decoder.decode(&scalar, leaf_scalar_b64);
+    var key: tls.signature.PrivateKey = try .fromP256Scalar(&scalar);
+    defer key.deinit();
+    const address: Io.net.IpAddress = try .parseLiteral("127.0.0.1:0");
+    var listener = try address.listen(io, .{ .mode = .stream });
+    defer listener.deinit(io);
+    const socket = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer socket.close(io);
+    const peer = try listener.accept(io);
+    var app: TlsBody = .{};
+    const args = .{ &app, peer, leaf, key.signer(), first };
+    var serving = io.concurrent(TlsBody.serve, args) catch |err| {
+        peer.close(io);
+        return err;
+    };
+    defer serving.cancel(io) catch |err| {
+        _ = @errorName(err);
+    };
+    try sendTlsBody(io, socket, &session, &bytes, len);
+    try socket.shutdown(io, .send);
+    try serving.await(io);
+    try testing.expect(app.pending);
+    try testing.expect(!app.expired);
+    try testing.expectEqual(TlsBody.message.len, app.received);
+}
+
+fn sendTlsBody(
+    io: Io,
+    socket: Io.net.Stream,
+    session: *http.h2.Session,
+    bytes: []u8,
+    len: usize,
+) !void {
+    const gpa = testing.allocator;
+    const ca = try pemAlloc(gpa, ca_b64);
+    defer gpa.free(ca);
+    var client: Connection = undefined;
+    const limit = Io.Clock.now(.awake, io).addDuration(.fromSeconds(5));
+    try client.init(gpa, io, socket, .{
+        .trust = .{ .pem = ca },
+        .host_name = "ztls.server.test",
+        .now_sec = now_sec,
+        .alpn = &.{"h2"},
+        .deadline = try .init(try .fromStd(limit)),
+    });
+    defer client.deinit();
+    try client.writer().writeAll(bytes[0..len]);
+    try client.writer().flush();
+    while (true) {
+        if (try session.nextEvent(gpa)) |event| {
+            switch (event) {
+                .response => |response| {
+                    try testing.expectEqual(.ok, response.head.status);
+                    try testing.expect(response.end_stream);
+                    break;
+                },
+                .connection_error, .reset, .goaway => return error.UnexpectedResponse,
+                else => continue,
+            }
+        }
+        var vecs: [1][]u8 = .{bytes};
+        const n = try client.reader().readVec(&vecs);
+        try testing.expectEqual(n, session.receive(bytes[0..n]));
+    }
 }
 
 test "a passed deadline ends the wait and reports itself" {

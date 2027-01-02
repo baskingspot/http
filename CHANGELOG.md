@@ -23,6 +23,7 @@ All notable changes to http are recorded here. The format follows
 
 ### Fixed
 
+- `h2.engine.direct.serveIo` reads bytes that TLS already holds when a handler sets a deadline. Timed reads require `std.Io.concurrent` (#86).
 - `h2.Session.submitReset` suppresses the event for a partial field block on that stream. The session still decodes the block for HPACK.
 - `h2.Session` sends only one `RST_STREAM` for repeated DATA after both sides send `END_STREAM`. Each frame still returns connection credit.
 - `h2.Session` sends `GOAWAY` with `STREAM_CLOSED` instead of `RST_STREAM` for late DATA or HEADERS after a known peer reset.
