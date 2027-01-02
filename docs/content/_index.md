@@ -656,6 +656,12 @@ connection a fixed ceiling. `max_out_bytes` caps queued output: a header
 submission returns `error.WouldBlock` at the cap, `submitData` returns the
 prefix that fits, and control frames are never blocked.
 
+`h2.session.Options.reset_budget` limits early resets per server connection.
+The default of zero disables the limit. Each client reset before the response
+ends costs one credit. The server restores one credit up to the limit when it
+queues the response `END_STREAM`. An early reset without credit ends the
+connection with `ENHANCE_YOUR_CALM`.
+
 Push is not implemented: a received `PUSH_PROMISE` is a connection error
 `PROTOCOL_ERROR`. PRIORITY is parsed enough to reject a self-dependency and
 then ignored.

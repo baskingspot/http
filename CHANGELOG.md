@@ -7,6 +7,7 @@ All notable changes to http are recorded here. The format follows
 
 ### Added
 
+- `h2.session.Options.reset_budget` limits early request resets per server connection (#85). Zero (the default) disables the limit. @inge4pres proposed the budget in #77.
 - `client.Response.final_url` reports the absolute URL after redirects for
   `Client.send`, `Client.fetch`, and `Client.get`. The client owns the value
   until the next `send` or `deinit`. `Body.close` does not invalidate it. It is

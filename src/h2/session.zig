@@ -128,6 +128,11 @@ pub const Options = struct {
     max_send_header_block: u32 = 16 * 1024,
     /// A cap on queued output. Control frames may exceed it.
     max_out_bytes: u32 = 256 * 1024,
+    /// Server only. Zero disables the budget. Otherwise, each peer reset
+    /// before the response ends costs one credit. Each complete response
+    /// restores one credit up to this cap. An early reset without credit
+    /// ends the connection with ENHANCE_YOUR_CALM.
+    reset_budget: u32 = 0,
 };
 
 pub const Error = error{
@@ -367,6 +372,8 @@ pub const Session = struct {
     removed_streams: usize,
     active_local: u32,
     active_remote: u32,
+    /// Early peer resets not yet offset by complete responses.
+    reset_debt: u32,
     closed: [closed_capacity]Closed,
     closed_len: usize,
     closed_pos: usize,
@@ -450,6 +457,7 @@ pub const Session = struct {
             .removed_streams = 0,
             .active_local = 0,
             .active_remote = 0,
+            .reset_debt = 0,
             .closed = undefined,
             .closed_len = 0,
             .closed_pos = 0,
@@ -766,7 +774,7 @@ pub const Session = struct {
     ) Error!?Event {
         const id = header.stream_id;
         if (id == 0) return self.connectionError(allocator, .protocol_error);
-        if (self.removeStream(id, .remote_reset) == null) {
+        const removed = self.removeStream(id, .remote_reset) orelse {
             if (!self.isClosedStream(id)) return self.connectionError(allocator, .protocol_error);
             // A reset can cross our final END_STREAM (§5.1). It still bars
             // further replies on that stream, without a second close event.
@@ -775,6 +783,15 @@ pub const Session = struct {
                 if (entry.reason == .end_stream) entry.reason = .remote_reset;
             }
             return null;
+        };
+        // A request can outlive its response (RFC 9113 §8.1). A reset in
+        // half_closed_local still reaches the caller but costs no credit.
+        const early = removed.state == .open or removed.state == .half_closed_remote;
+        if (self.options.role == .server and early and self.options.reset_budget != 0) {
+            if (self.reset_debt == self.options.reset_budget) {
+                return self.connectionError(allocator, .enhance_your_calm);
+            }
+            self.reset_debt += 1;
         }
         return .{ .reset = .{
             .stream_id = id,
@@ -1159,6 +1176,13 @@ pub const Session = struct {
         if (state.state == .closed) _ = self.removeStream(id, .end_stream);
     }
 
+    /// The final response frame earns one credit when it enters the queue.
+    /// Stream removal can happen later and must not earn a second credit.
+    fn sentEndStream(self: *Session, id: u31) void {
+        if (self.reset_debt > 0) self.reset_debt -= 1;
+        self.maybeRemoveClosed(id);
+    }
+
     pub fn submitRequest(
         self: *Session,
         allocator: Allocator,
@@ -1251,7 +1275,7 @@ pub const Session = struct {
         state.state = next;
         state.sent_head = true;
         try self.writeHeaderBlock(allocator, id, block, end_stream);
-        self.maybeRemoveClosed(id);
+        if (end_stream) self.sentEndStream(id);
     }
 
     pub fn submitTrailers(
@@ -1284,7 +1308,7 @@ pub const Session = struct {
 
         state.state = next;
         try self.writeHeaderBlock(allocator, id, block, true);
-        self.maybeRemoveClosed(id);
+        self.sentEndStream(id);
     }
 
     /// Queue as much of `bytes` as flow control and the output budget allow.
@@ -1307,7 +1331,7 @@ pub const Session = struct {
             state.state = stream.transition(state.state, .local, .data) catch unreachable;
             state.state = stream.transition(state.state, .local, .end_stream) catch unreachable;
             try self.appendFrame(allocator, .data, frame.flags.end_stream, id, &.{});
-            self.maybeRemoveClosed(id);
+            self.sentEndStream(id);
             return 0;
         }
 
@@ -1347,7 +1371,7 @@ pub const Session = struct {
             id,
             bytes[0..accepted],
         );
-        self.maybeRemoveClosed(id);
+        if (end) self.sentEndStream(id);
         return accepted;
     }
 
@@ -1958,6 +1982,159 @@ test "RST_STREAM reaches the peer as a reset event" {
         else => return error.TestUnexpectedResult,
     }
     try testing.expectEqual(@as(usize, 0), server.streams.count());
+}
+
+fn requestForReset(client: *Session, server: *Session, end_stream: bool) !u31 {
+    const id = try client.submitRequest(testing.allocator, &request_fields, end_stream);
+    try transfer(client, server);
+    const event = (try server.nextEvent(testing.allocator)) orelse return error.MissingEvent;
+    try testing.expect(event == .request);
+    try testing.expectEqual(id, event.request.stream_id);
+    return id;
+}
+
+fn peerReset(from: *Session, to: *Session, id: u31, code: frame.ErrorCode) !Event {
+    try from.submitReset(testing.allocator, id, code);
+    try transfer(from, to);
+    return (try to.nextEvent(testing.allocator)) orelse error.MissingEvent;
+}
+
+test "reset budget excludes resets after a complete response (RFC 9113 §8.1, §10.5)" {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{
+        .role = .server,
+        .max_streams = 1,
+        .reset_budget = 2,
+    });
+    defer server.deinit(gpa);
+    try handshake(&client, &server, gpa);
+
+    // A limit of one concurrent stream does not bound Rapid Reset (CVE-2023-44487).
+    // Each early reset costs one credit, even if the request already ended.
+    for ([_]bool{ false, true }) |end| {
+        const id = try requestForReset(&client, &server, end);
+        const event = try peerReset(&client, &server, id, .cancel);
+        try testing.expect(event == .reset);
+        try testing.expectEqual(Origin.remote, event.reset.origin);
+    }
+
+    // The response restores one credit. A reset on that same stream leaves it intact.
+    const answered = try requestForReset(&client, &server, false);
+    try server.submitResponse(gpa, answered, .{ .status = .ok }, true);
+    try transfer(&server, &client);
+    try testing.expect((try client.nextEvent(gpa)).?.response.end_stream);
+    try testing.expect((try peerReset(&client, &server, answered, .cancel)) == .reset);
+
+    const next = try requestForReset(&client, &server, true);
+    try testing.expect((try peerReset(&client, &server, next, .no_error)) == .reset);
+    const last = try requestForReset(&client, &server, true);
+    const event = try peerReset(&client, &server, last, .cancel);
+    try testing.expect(event == .connection_error);
+    try testing.expectEqual(frame.ErrorCode.enhance_your_calm, event.connection_error.code);
+    try testing.expect(server.isClosed());
+    try transfer(&server, &client);
+    const goaway = (try client.nextEvent(gpa)).?.goaway;
+    try testing.expectEqual(frame.ErrorCode.enhance_your_calm, goaway.code);
+    try testing.expectEqual(last, goaway.last_stream_id);
+}
+
+test "reset budget refills once per final response frame (RFC 9113 §8.1)" {
+    const gpa = testing.allocator;
+    const Finish = enum { headers, data, empty_data, trailers };
+    for ([_]Finish{ .headers, .data, .empty_data, .trailers }) |finish| {
+        var client: Session = try .init(gpa, .{ .role = .client });
+        defer client.deinit(gpa);
+        var server: Session = try .init(gpa, .{ .role = .server, .reset_budget = 2 });
+        defer server.deinit(gpa);
+        try handshake(&client, &server, gpa);
+        for (0..2) |_| {
+            const id = try requestForReset(&client, &server, true);
+            try testing.expect((try peerReset(&client, &server, id, .cancel)) == .reset);
+        }
+
+        const answered = try requestForReset(&client, &server, finish == .headers);
+        try server.submitResponse(gpa, answered, .{ .status = .ok }, finish == .headers);
+        switch (finish) {
+            .headers => {},
+            .data => _ = try server.submitData(gpa, answered, "ok", true),
+            .empty_data => _ = try server.submitData(gpa, answered, "", true),
+            .trailers => try server.submitTrailers(gpa, answered, &.{}),
+        }
+        const next = try requestForReset(&client, &server, true);
+        try testing.expect((try peerReset(&client, &server, next, .cancel)) == .reset);
+        if (finish != .headers) {
+            // A later request END_STREAM must not earn another credit.
+            _ = try client.submitData(gpa, answered, "", true);
+            try transfer(&client, &server);
+            try testing.expect((try server.nextEvent(gpa)).?.data.end_stream);
+        }
+        const last = try requestForReset(&client, &server, true);
+        const event = try peerReset(&client, &server, last, .cancel);
+        try testing.expect(event == .connection_error);
+        try testing.expectEqual(frame.ErrorCode.enhance_your_calm, event.connection_error.code);
+    }
+}
+
+test "reset budget caps credit and excludes partial DATA from refill (RFC 9113 §6.9, §8.1)" {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client, .initial_window_size = 1 });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{ .role = .server, .reset_budget = 1 });
+    defer server.deinit(gpa);
+    try handshake(&client, &server, gpa);
+
+    const finished = try requestForReset(&client, &server, true);
+    try server.submitResponse(gpa, finished, .{ .status = .ok }, true);
+    const first = try requestForReset(&client, &server, true);
+    try testing.expect((try peerReset(&client, &server, first, .cancel)) == .reset);
+    const refused = try requestForReset(&client, &server, true);
+    try server.submitReset(gpa, refused, .refused_stream);
+    const last = try requestForReset(&client, &server, true);
+    try server.submitResponse(gpa, last, .{ .status = .ok }, false);
+    try testing.expectEqual(@as(usize, 1), try server.submitData(gpa, last, "ab", true));
+    const event = try peerReset(&client, &server, last, .cancel);
+    try testing.expect(event == .connection_error);
+    try testing.expectEqual(frame.ErrorCode.enhance_your_calm, event.connection_error.code);
+}
+
+test "reset budget defaults to zero and ignores resets of local requests (RFC 9113 §6.4)" {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client, .reset_budget = 1 });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{ .role = .server });
+    defer server.deinit(gpa);
+    try handshake(&client, &server, gpa);
+    try testing.expectEqual(@as(u32, 0), server.options.reset_budget);
+    for (0..257) |_| {
+        const first = try requestForReset(&client, &server, true);
+        try testing.expect((try peerReset(&client, &server, first, .cancel)) == .reset);
+        const second = try requestForReset(&client, &server, true);
+        const event = try peerReset(&server, &client, second, .refused_stream);
+        try testing.expect(event == .reset);
+        try testing.expectEqual(frame.ErrorCode.refused_stream, event.reset.code);
+    }
+}
+
+test "an empty reset budget preserves closed and idle stream rules (RFC 9113 §5.1, §6.4)" {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{ .role = .server, .reset_budget = 1 });
+    defer server.deinit(gpa);
+    try handshake(&client, &server, gpa);
+    const first = try requestForReset(&client, &server, false);
+    const second = try requestForReset(&client, &server, false);
+    try server.submitReset(gpa, first, .cancel);
+    try testing.expect((try peerReset(&client, &server, second, .cancel)) == .reset);
+    // A crossed reset closes no live stream, and an idle reset is still a protocol error.
+    try client.submitReset(gpa, first, .cancel);
+    try client.appendFrame(gpa, .rst_stream, 0, 5, "\x00\x00\x00\x00");
+    try transfer(&client, &server);
+    const event = (try server.nextEvent(gpa)) orelse return error.MissingEvent;
+    try testing.expect(event == .connection_error);
+    try testing.expectEqual(frame.ErrorCode.protocol_error, event.connection_error.code);
 }
 
 test "release returns DATA bytes to both windows" {
