@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const math = std.math;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 const testing = std.testing;
@@ -183,7 +184,9 @@ const Pending = struct {
 
 const Closed = struct {
     id: u31,
-    reset: bool,
+    reason: Reason,
+
+    const Reason = enum { end_stream, local_reset, remote_reset };
 };
 
 const closed_capacity = 64;
@@ -366,6 +369,9 @@ pub const Session = struct {
     closed: [closed_capacity]Closed,
     closed_len: usize,
     closed_pos: usize,
+    /// Inclusive bounds of local resets that fell out of `closed`.
+    evicted_reset_min: u31,
+    evicted_reset_max: u31,
 
     local: settings.Values,
     remote: settings.Values,
@@ -446,6 +452,8 @@ pub const Session = struct {
             .closed = undefined,
             .closed_len = 0,
             .closed_pos = 0,
+            .evicted_reset_min = math.maxInt(u31),
+            .evicted_reset_max = 0,
             .local = .{
                 .header_table_size = options.header_table_size,
                 .enable_push = false,
@@ -737,8 +745,7 @@ pub const Session = struct {
         }
 
         const state = self.streams.getPtr(header.stream_id) orelse {
-            if (self.closedReason(header.stream_id) != null or
-                self.isClosedStream(header.stream_id)) return null;
+            if (self.isClosedStream(header.stream_id)) return null;
             return self.connectionError(allocator, .protocol_error);
         };
         state.send.increase(update.increment) catch {
@@ -757,10 +764,8 @@ pub const Session = struct {
         rst: frame.RstStream,
     ) Error!?Event {
         if (header.stream_id == 0) return self.connectionError(allocator, .protocol_error);
-        if (self.closedReason(header.stream_id) != null) return null;
-        if (self.streams.contains(header.stream_id)) {
-            _ = self.removeStream(header.stream_id, true);
-        } else if (!self.isClosedStream(header.stream_id)) {
+        if (self.removeStream(header.stream_id, .remote_reset) == null) {
+            if (self.isClosedStream(header.stream_id)) return null;
             return self.connectionError(allocator, .protocol_error);
         }
         return .{ .reset = .{
@@ -793,24 +798,20 @@ pub const Session = struct {
         if (id == 0) return self.connectionError(allocator, .protocol_error);
 
         const state = self.streams.getPtr(id) orelse {
-            if (self.isAfterGoaway(id)) {
-                // RFC 9113 §6.8 ignores frames above the boundary. DATA still
-                // returns connection credit after closed-list eviction (§5.1).
-                self.conn_recv.consume(header.length) catch {
-                    return self.connectionError(allocator, .flow_control_error);
-                };
-                try self.grantConnection(allocator, header.length);
-                return null;
+            const reason = self.closedReason(id);
+            if (reason == null and !self.isAfterGoaway(id)) {
+                return self.connectionError(allocator, .protocol_error);
             }
-            if (self.closedReason(id) != null) {
-                self.conn_recv.consume(header.length) catch {
-                    return self.connectionError(allocator, .flow_control_error);
-                };
-                const event = try self.failStream(allocator, id, .stream_closed);
-                try self.grantConnection(allocator, header.length);
-                return event;
+            // In-flight DATA still consumes connection credit, but a local
+            // reset or GOAWAY needs no further reset (RFC 9113 §5.1, §6.8).
+            self.conn_recv.consume(header.length) catch {
+                return self.connectionError(allocator, .flow_control_error);
+            };
+            if (reason == .end_stream or reason == .remote_reset) {
+                _ = try self.failStream(allocator, id, .stream_closed);
             }
-            return self.connectionError(allocator, .protocol_error);
+            try self.grantConnection(allocator, header.length);
+            return null;
         };
 
         self.conn_recv.consume(header.length) catch {
@@ -870,53 +871,35 @@ pub const Session = struct {
             }
         }
 
-        var state = self.streams.getPtr(id);
-        if (state == null) {
-            const local_parity: u31 = if (self.options.role == .client) 1 else 0;
-            if (self.isAfterGoaway(id)) {
-                if (id > self.ids.last_remote) {
-                    // Refuse a newly opened stream once. REFUSED_STREAM permits
-                    // a retry on another connection (RFC 9113 §6.8, §8.7).
-                    self.ids.acceptRemote(id) catch {
-                        return self.connectionError(allocator, .protocol_error);
-                    };
-                    self.rememberClosed(id, true);
-                    return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
-                }
-                // Later HEADERS only update HPACK. Another RST_STREAM would
-                // violate the closed-stream rule (RFC 9113 §5.1).
+        const tracked = self.streams.getPtr(id) orelse blk: {
+            if (self.isAfterGoaway(id) and id <= self.ids.last_remote) {
                 return self.ignoreHeaders(allocator, header, headers_frame);
             }
-            if (self.closedReason(id)) |reset| {
-                if (reset) {
-                    return self.discardHeaders(allocator, header, headers_frame, .stream_closed);
-                }
-                return self.connectionError(allocator, .stream_closed);
+            if (self.closedReason(id)) |reason| switch (reason) {
+                .local_reset => return self.ignoreHeaders(allocator, header, headers_frame),
+                .remote_reset => return self.discardHeaders(
+                    allocator,
+                    header,
+                    headers_frame,
+                    .stream_closed,
+                ),
+                .end_stream => return self.connectionError(allocator, .stream_closed),
+            };
+            const local_parity: u31 = if (self.options.role == .client) 1 else 0;
+            if (id & 1 == local_parity and id < self.ids.local_next) {
+                return self.discardHeaders(allocator, header, headers_frame, .stream_closed);
             }
-            if (id & 1 == local_parity) {
-                if (id < self.ids.local_next) {
-                    return self.discardHeaders(allocator, header, headers_frame, .stream_closed);
-                }
-                return self.connectionError(allocator, .protocol_error);
-            }
-            if (id < self.ids.last_remote) {
-                // A lower remote identifier that was never opened is an
-                // idle stream, not a closed one (RFC 9113 §5.1.1).
-                return self.connectionError(allocator, .protocol_error);
-            }
-            if (id == self.ids.last_remote and id != 0) {
-                return self.connectionError(allocator, .stream_closed);
-            }
+            if (id == self.ids.last_remote) return self.connectionError(allocator, .stream_closed);
             self.ids.acceptRemote(id) catch {
                 return self.connectionError(allocator, .protocol_error);
             };
             const stream_limit = self.local.max_concurrent_streams orelse self.options.max_streams;
-            if (self.active_remote >= stream_limit or
+            if (self.goaway_sent != null or self.active_remote >= stream_limit or
                 self.streams.count() >= self.options.max_streams)
             {
-                // A discarded field block still updates the connection's HPACK
-                // state, so decompress it before refusing the stream (RFC 9113 §4.3).
-                self.rememberClosed(id, true);
+                // Refuse once, after the field block updates HPACK (RFC 9113 §4.3,
+                // §5.1.2, §6.8). REFUSED_STREAM permits a retry (§8.7).
+                self.rememberClosed(id, .local_reset);
                 return self.discardHeaders(allocator, header, headers_frame, .refused_stream);
             }
             try self.streams.put(allocator, id, .{
@@ -928,10 +911,19 @@ pub const Session = struct {
                 .sent_head = false,
             });
             self.active_remote += 1;
-            state = self.streams.getPtr(id);
-        }
+            break :blk self.streams.getPtr(id).?;
+        };
 
-        const tracked = state.?;
+        return self.onStreamHeaders(allocator, header, headers_frame, tracked);
+    }
+
+    fn onStreamHeaders(
+        self: *Session,
+        allocator: Allocator,
+        header: frame.Header,
+        headers_frame: frame.Headers,
+        tracked: *Stream,
+    ) Error!?Event {
         const end_stream = header.flags & frame.flags.end_stream != 0;
         const kind: EventKind = if (tracked.recv_head)
             .trailers
@@ -990,7 +982,7 @@ pub const Session = struct {
         );
     }
 
-    /// A frame above the GOAWAY boundary updates HPACK and is then ignored.
+    /// In-flight HEADERS after a local reset or GOAWAY still update HPACK.
     fn ignoreHeaders(
         self: *Session,
         allocator: Allocator,
@@ -1149,7 +1141,7 @@ pub const Session = struct {
 
     fn maybeRemoveClosed(self: *Session, id: u31) void {
         const state = self.streams.getPtr(id) orelse return;
-        if (state.state == .closed) _ = self.removeStream(id, false);
+        if (state.state == .closed) _ = self.removeStream(id, .end_stream);
     }
 
     pub fn submitRequest(
@@ -1356,7 +1348,7 @@ pub const Session = struct {
         var payload: [4]u8 = undefined;
         mem.writeInt(u32, &payload, @backingInt(code), .big);
         try self.appendFrame(allocator, .rst_stream, 0, id, &payload);
-        _ = self.removeStream(id, true);
+        _ = self.removeStream(id, .local_reset);
     }
 
     /// Send a local SETTINGS change. Only the entries supplied are sent; the
@@ -1578,17 +1570,27 @@ pub const Session = struct {
         try self.appendFrame(allocator, .window_update, 0, 0, &payload);
     }
 
-    fn rememberClosed(self: *Session, id: u31, reset: bool) void {
-        self.closed[self.closed_pos] = .{ .id = id, .reset = reset };
+    fn rememberClosed(self: *Session, id: u31, reason: Closed.Reason) void {
+        const slot = &self.closed[self.closed_pos];
+        if (self.closed_len < closed_capacity) {
+            self.closed_len += 1;
+        } else if (slot.reason == .local_reset) {
+            self.evicted_reset_min = @min(self.evicted_reset_min, slot.id);
+            self.evicted_reset_max = @max(self.evicted_reset_max, slot.id);
+        }
+        slot.* = .{ .id = id, .reason = reason };
         self.closed_pos = (self.closed_pos + 1) % closed_capacity;
-        if (self.closed_len < closed_capacity) self.closed_len += 1;
     }
 
-    fn closedReason(self: *const Session, id: u31) ?bool {
-        var index: usize = 0;
-        while (index < self.closed_len) : (index += 1) {
-            const closed = self.closed[index];
-            if (closed.id == id) return closed.reset;
+    /// Only after a miss in the live table. Eviction does not prove the peer
+    /// saw our reset. RFC 9113 §5.1 permits minimal processing for any closed
+    /// stream, including gaps (§5.1.1). Never extend that rule to idle IDs.
+    fn closedReason(self: *const Session, id: u31) ?Closed.Reason {
+        for (self.closed[0..self.closed_len]) |closed| {
+            if (closed.id == id) return closed.reason;
+        }
+        if (id >= self.evicted_reset_min and id <= self.evicted_reset_max) {
+            if (self.isClosedStream(id)) return .local_reset;
         }
         return null;
     }
@@ -1608,10 +1610,10 @@ pub const Session = struct {
         return id > last;
     }
 
-    fn removeStream(self: *Session, id: u31, reset: bool) ?Stream {
+    fn removeStream(self: *Session, id: u31, reason: Closed.Reason) ?Stream {
         const kv = self.streams.fetchRemove(id) orelse return null;
         self.removed_streams += 1;
-        self.rememberClosed(id, reset);
+        self.rememberClosed(id, reason);
         switch (kv.value.initiator) {
             .local => self.active_local -= 1,
             .remote => self.active_remote -= 1,
@@ -1625,12 +1627,10 @@ pub const Session = struct {
         id: u31,
         code: frame.ErrorCode,
     ) Error!?Event {
-        const existed = self.streams.contains(id);
         var payload: [4]u8 = undefined;
         mem.writeInt(u32, &payload, @backingInt(code), .big);
         try self.appendFrame(allocator, .rst_stream, 0, id, &payload);
-        if (!existed) return null;
-        _ = self.removeStream(id, true);
+        if (self.removeStream(id, .local_reset) == null) return null;
         return .{ .reset = .{ .stream_id = id, .code = code, .origin = .local } };
     }
 
@@ -2311,7 +2311,7 @@ test "a closed stream rejects DATA with STREAM_CLOSED" {
     try testing.expectEqual(@as(i64, 65_535), server.conn_recv.available);
 }
 
-test "a refused stream keeps its DATA out of the connection" {
+test "a refused stream returns DATA credit without a second reset (RFC 9113 §5.4.2)" {
     var client: Session = try .init(testing.allocator, .{
         .role = .client,
         .max_streams = 1,
@@ -2351,13 +2351,12 @@ test "a refused stream keeps its DATA out of the connection" {
     try testing.expect((try server.nextEvent(testing.allocator)) == null);
     try testing.expect(!server.isClosed());
 
-    const reset = try takeFrame(&server, &out);
-    const reset_body = try frame.body(reset.header, reset.payload);
-    try testing.expectEqual(frame.ErrorCode.stream_closed, reset_body.rst_stream.error_code);
     const update = try takeFrame(&server, &out);
     const update_body = try frame.body(update.header, update.payload);
     try testing.expectEqual(frame.FrameType.window_update, update.header.type);
+    try testing.expectEqual(@as(u31, 0), update.header.stream_id);
     try testing.expectEqual(@as(u31, 1), update_body.window_update.increment);
+    try testing.expect(!server.hasPendingOutput());
 }
 
 test "a normal closed stream rejects HEADERS as a connection error" {
@@ -2387,7 +2386,7 @@ test "a normal closed stream rejects HEADERS as a connection error" {
     }
 }
 
-test "a reset stream rejects HEADERS with STREAM_CLOSED" {
+test "a peer reset rejects later HEADERS with STREAM_CLOSED (RFC 9113 §5.1)" {
     var client: Session = try .init(testing.allocator, .{ .role = .client });
     defer client.deinit(testing.allocator);
     var server: Session = try .init(testing.allocator, .{ .role = .server });
@@ -2563,7 +2562,7 @@ fn feedTrailers(
         offset += len;
         if (offset == block.len) return block;
         // The block is still open, so the frame makes no event.
-        try testing.expect((try client.nextEvent(testing.allocator)) == null);
+        try testing.expectEqual(@as(?Event, null), try client.nextEvent(testing.allocator));
     }
 }
 
@@ -2727,9 +2726,8 @@ test "a late HEADERS that runs out of decode bytes on a reset stream keeps the H
     try testing.expect((try client.nextEvent(allocator)) == null);
 
     try expectLastFieldIndexed(&server, &client, ids[1], fields.items);
-    // The stream was refused before its block was decoded, and keeps that
-    // code however large the block is.
-    try testing.expectEqual(frame.ErrorCode.stream_closed, try nextReset(&client, ids[0]));
+    // The client already sent CANCEL. Do not reset it again (RFC 9113 §5.4.2).
+    try testing.expect(!client.hasPendingOutput());
 }
 
 test "a PRIORITY self-dependency is a stream error" {
@@ -3173,24 +3171,161 @@ test "a stream opened after our GOAWAY is REFUSED_STREAM (RFC 9113 §6.8, §8.7)
     }
 }
 
-/// Open enough streams after GOAWAY to evict the first one from `closed`.
-/// Discard the GOAWAY and refusals so a test sees only later output.
-fn refuseLateRequests(client: *Session, server: *Session, count: usize) !u31 {
-    var first_late: ?u31 = null;
-    for (0..count) |_| {
-        const id = try client.submitRequest(testing.allocator, &request_fields, false);
-        if (first_late == null) first_late = id;
+/// The client has not seen the server's SETTINGS or GOAWAY yet. Keep the
+/// requests open so DATA and trailers can cross the resets on the wire.
+fn refuseLateRequests(client: *Session, server: *Session, count: u16) !u31 {
+    const first = try client.submitRequest(testing.allocator, &request_fields, false);
+    for (1..count) |_| {
+        _ = try client.submitRequest(testing.allocator, &request_fields, false);
     }
     try transfer(client, server);
-    while (try server.nextEvent(testing.allocator)) |event| switch (event) {
-        .connection_error => return error.TestUnexpectedResult,
-        else => {},
-    };
-
-    var discard: [2048]u8 = undefined;
-    _ = server.send(&discard);
+    try testing.expect((try server.nextEvent(testing.allocator)) == null);
+    for (0..count) |index| {
+        const id: u31 = @intCast(first + 2 * index);
+        try testing.expectEqual(frame.ErrorCode.refused_stream, try nextReset(server, id));
+    }
     try testing.expect(!server.hasPendingOutput());
-    return first_late.?;
+    return first;
+}
+
+/// The server admits one request before it refuses the rest (RFC 9113 §5.1.2).
+fn refuseAtLimit(client: *Session, server: *Session, count: u16) ![2]u31 {
+    const accepted = try client.submitRequest(testing.allocator, &request_fields, false);
+    try transfer(client, server);
+    try testing.expect((try server.nextEvent(testing.allocator)).? == .settings);
+    const request = (try server.nextEvent(testing.allocator)).?.request;
+    try testing.expectEqual(accepted, request.stream_id);
+    return .{ accepted, try refuseLateRequests(client, server, count) };
+}
+
+test "stream limit discards DATA after closed-list eviction (RFC 9113 §5.1, §6.1)" {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{ .role = .server, .max_streams = 1 });
+    defer server.deinit(gpa);
+    const ids = try refuseAtLimit(&client, &server, closed_capacity + 1);
+
+    // The pad length and padding consume credit too. Only the connection
+    // gets it back: there is no stream window left and no second reset.
+    const padded = "\x02x\x00\x00";
+    try client.appendFrame(gpa, .data, frame.flags.padded, ids[1], padded);
+    try transfer(&client, &server);
+    try testing.expectEqual(@as(?Event, null), try server.nextEvent(gpa));
+    try testing.expectEqual(@as(i64, 65_535), server.conn_recv.available);
+    var out: [13]u8 = undefined;
+    const update = try takeFrame(&server, &out);
+    try testing.expectEqual(frame.FrameType.window_update, update.header.type);
+    try testing.expectEqual(@as(u31, 0), update.header.stream_id);
+    const body = try frame.body(update.header, update.payload);
+    try testing.expectEqual(padded.len, body.window_update.increment);
+    try testing.expect(!server.hasPendingOutput());
+
+    // A reset in the other direction can also cross the refusal (§6.4).
+    try client.submitReset(gpa, ids[1], .cancel);
+    _ = try client.submitData(gpa, ids[0], "ok", true);
+    try transfer(&client, &server);
+    const data = (try server.nextEvent(gpa)).?.data;
+    try testing.expectEqual(ids[0], data.stream_id);
+    try testing.expectEqualStrings("ok", data.bytes);
+}
+
+test "stream limit decodes late HEADERS after closed-list eviction (RFC 9113 §4.3, §5.1)" {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{ .role = .server, .max_streams = 1 });
+    defer server.deinit(gpa);
+    const ids = try refuseAtLimit(&client, &server, closed_capacity + 1);
+
+    // The refused stream stays closed even when the slot becomes free.
+    try client.submitReset(gpa, ids[0], .cancel);
+    try transfer(&client, &server);
+    try testing.expectEqual(ids[0], (try server.nextEvent(gpa)).?.reset.stream_id);
+
+    // The refused stream inserts a field across HEADERS and CONTINUATION.
+    // A fresh stream uses its index (RFC 7541 §2.3.3, §6.2.1).
+    const fields = [_]Header{.{ .name = "x-late", .value = "decoded" }};
+    _ = try feedTrailers(&client, &server, ids[1], &fields, 3);
+    try testing.expect((try server.nextEvent(gpa)) == null);
+    try testing.expect(!server.hasPendingOutput());
+    const next = try client.submitRequest(gpa, &request_fields, false);
+    try transfer(&client, &server);
+    try testing.expectEqual(next, (try server.nextEvent(gpa)).?.request.stream_id);
+    try expectLastFieldIndexed(&client, &server, next, &fields);
+}
+
+test "stream limit keeps live and known closures distinct between evictions (RFC 9113 §5.1)" {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{ .role = .server, .max_streams = 1 });
+    defer server.deinit(gpa);
+    const ids = try refuseAtLimit(&client, &server, 1);
+    try client.submitReset(gpa, ids[0], .cancel);
+    try transfer(&client, &server);
+    try testing.expectEqual(ids[0], (try server.nextEvent(gpa)).?.reset.stream_id);
+
+    // Refuse 3, skip 5, finish 7 normally, keep 9 live, then refuse 11 onward.
+    client.ids.local_next = 7;
+    const ended = try client.submitRequest(gpa, &request_fields, true);
+    try transfer(&client, &server);
+    try testing.expectEqual(ended, (try server.nextEvent(gpa)).?.request.stream_id);
+    try server.submitResponse(gpa, ended, .{ .status = .ok }, true);
+    const live = try client.submitRequest(gpa, &request_fields, false);
+    try transfer(&client, &server);
+    try testing.expectEqual(live, (try server.nextEvent(gpa)).?.request.stream_id);
+    _ = try refuseLateRequests(&client, &server, closed_capacity + 1);
+
+    // Both 5 (implicitly closed, §5.1.1) and 7 (evicted) permit minimal
+    // processing. Neither can reopen or consume the live stream's slot.
+    const flags = frame.flags.end_headers | frame.flags.end_stream;
+    for ([_]u31{ 5, ended }) |id| try client.appendFrame(gpa, .headers, flags, id, "");
+    try transfer(&client, &server);
+    try testing.expectEqual(@as(?Event, null), try server.nextEvent(gpa));
+    _ = try client.submitData(gpa, live, "ok", true);
+    try transfer(&client, &server);
+    try testing.expectEqual(live, (try server.nextEvent(gpa)).?.data.stream_id);
+    try testing.expect(!server.hasPendingOutput());
+
+    // Once 9 closes, the exact reason wins over the same bounds.
+    try server.submitResponse(gpa, live, .{ .status = .ok }, true);
+    try client.appendFrame(gpa, .headers, flags, live, "");
+    try transfer(&client, &server);
+    const event = (try server.nextEvent(gpa)) orelse return error.MissingEvent;
+    try testing.expectEqual(frame.ErrorCode.stream_closed, event.connection_error.code);
+}
+
+test "stream limit preserves frame errors after eviction (RFC 9113 §4.3, §5.1, §6.9)" {
+    const gpa = testing.allocator;
+    // Skip 1, admit 3, then evict refusals for 5 and 7. Stream 6 belongs
+    // to the other endpoint even though it falls between those two IDs.
+    const Case = struct { frame.FrameType, u31, []const u8, frame.ErrorCode };
+    for ([_]Case{
+        .{ .data, 0, "x", .protocol_error },
+        .{ .headers, 1, "", .protocol_error },
+        .{ .data, 6, "x", .protocol_error },
+        .{ .headers, 6, "", .protocol_error },
+        .{ .data, 0x7fff_ffff, "x", .protocol_error },
+        .{ .data, 5, "xx", .flow_control_error },
+        // HPACK index zero is invalid even in discarded trailers (RFC 7541 §6.1).
+        .{ .headers, 5, "\x80", .compression_error },
+    }) |case| {
+        const kind, const id, const payload, const code = case;
+        var client: Session = try .init(gpa, .{ .role = .client });
+        defer client.deinit(gpa);
+        var server: Session = try .init(gpa, .{ .role = .server, .max_streams = 1 });
+        defer server.deinit(gpa);
+        client.ids.local_next = 3;
+        _ = try refuseAtLimit(&client, &server, closed_capacity + 2);
+        server.conn_recv = .init(1);
+        const flags = frame.flags.end_stream | frame.flags.end_headers;
+        try client.appendFrame(gpa, kind, if (kind == .headers) flags else 0, id, payload);
+        try transfer(&client, &server);
+        const event = (try server.nextEvent(gpa)) orelse return error.MissingEvent;
+        try testing.expectEqual(code, event.connection_error.code);
+        try testing.expect(server.isClosed());
+    }
 }
 
 test "GOAWAY discards DATA after closed-list eviction (RFC 9113 §5.1, §6.8)" {
