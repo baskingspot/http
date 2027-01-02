@@ -26,6 +26,7 @@ All notable changes to http are recorded here. The format follows
 
 ### Fixed
 
+- `h2.client.mux.Mux.deinit` interrupts blocked pump writes and flushes. Custom mux transports must wake both directions on `shutdown`.
 - `client.Client.send` drops caller credentials on a redirect to a different scheme, even on the same port. A change to host case alone retains them.
 - `h2.engine.direct.serve` and `serveIo` return `error.OverlappingBuffers` if read scratch or transport buffers overlap. Use separate buffers to prevent data loss.
 - `h2.engine.direct.serveIo` reads bytes that TLS already holds when a handler sets a deadline. Timed reads require `std.Io.concurrent` (#86).

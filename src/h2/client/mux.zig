@@ -9,9 +9,10 @@
 //! window, so the peer stops sending on a stream nobody reads while the rest
 //! of the connection keeps moving.
 //!
-//! The connection is owned: `deinit` shuts the transport down to unblock the
-//! pump, joins it, then closes it. A `Stream`, `Response`, or `Body` is invalid
-//! once the mux is deinitialized or its body is closed.
+//! The mux owns the connection after successful initialization. Join all
+//! stream owners before `deinit`. It interrupts the pump, joins it, then
+//! releases the transport. A `Stream`, `Response`, or `Body` is invalid
+//! after its body closes or the mux releases the connection.
 //!
 //! The transport must accept reads and writes from different threads at the
 //! same time. A cleartext socket does. `tls_nonblocking.SocketClient` does
@@ -343,15 +344,15 @@ pub const Mux = struct {
         self.thread = try .spawn(.{}, pump, .{self});
     }
 
+    /// Join all stream owners first. Transport state must outlive the pump.
     pub fn deinit(self: *Mux) void {
+        // The pump reads without the lock but holds it across each write and
+        // flush. Interrupt either operation before waiting for that lock.
+        self.connection.shutdown();
         self.mutex.lockUncancelable(self.io);
         self.stopped = true;
         self.broadcastAllLocked();
         self.mutex.unlock(self.io);
-        // Shutdown wakes the pump's blocked read; close alone does not. Join
-        // before deinit, because the pump finishes its read call on the
-        // connection's own reader state.
-        self.connection.shutdown();
         if (self.thread) |thread| thread.join();
         self.thread = null;
         self.connection.deinit();
@@ -952,6 +953,69 @@ const TestConnection = struct {
 
     fn setCancel(_: *anyopaque, _: ?transport.Progress) void {}
 };
+
+/// Let the preface through, then hold the pump in the SETTINGS ACK until
+/// transport shutdown. A timeout breaks the old lock cycle and fails the test.
+const HeldAck = struct {
+    writer: Io.Writer,
+    started: Io.Event = .unset,
+    stop: Io.Event = .unset,
+    interrupted: Io.Event = .unset,
+    closed_after_interrupt: bool = false,
+
+    const timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } };
+
+    fn drain(w: *Io.Writer, data: []const []const u8, _: usize) Io.Writer.Error!usize {
+        const self: *HeldAck = @alignCast(@fieldParentPtr("writer", w));
+        const bytes = if (w.end != 0) w.buffered() else data[0];
+        if (mem.startsWith(u8, bytes, frame.preface)) return w.consume(bytes.len);
+        if (!mem.eql(u8, bytes, "\x00\x00\x00\x04\x01\x00\x00\x00\x00")) return error.WriteFailed;
+        self.started.set(testing.io);
+        self.stop.waitTimeout(testing.io, timeout) catch return error.WriteFailed;
+        self.interrupted.set(testing.io);
+        return error.WriteFailed;
+    }
+
+    fn shutdown(ptr: *anyopaque) void {
+        const self: *HeldAck = @ptrCast(@alignCast(ptr));
+        self.stop.set(testing.io);
+    }
+
+    fn close(ptr: *anyopaque) void {
+        const self: *HeldAck = @ptrCast(@alignCast(ptr));
+        self.closed_after_interrupt = self.interrupted.isSet();
+    }
+};
+
+test "mux shutdown interrupts a blocked SETTINGS ACK write or flush (RFC 9113 §6.5.3)" {
+    var storage: [128]u8 = undefined;
+    for ([_][]u8{ &.{}, &storage }) |buffer| {
+        var reader: Io.Reader = .fixed("\x00\x00\x00\x04\x00\x00\x00\x00\x00");
+        var ack: HeldAck = .{ .writer = .{
+            .buffer = buffer,
+            .vtable = &.{ .drain = HeldAck.drain },
+        } };
+        var mux: Mux = undefined;
+        try mux.init(testing.allocator, testing.io, .{
+            .reader = &reader,
+            .writer = &ack.writer,
+            .protocol = .h2,
+            .ptr = &ack,
+            .vtable = &.{
+                .deinit = HeldAck.close,
+                .shutdown = HeldAck.shutdown,
+                .setDeadline = TestConnection.setDeadline,
+                .readCause = TestConnection.readCause,
+                .writeCause = TestConnection.writeCause,
+                .setCancel = TestConnection.setCancel,
+            },
+        }, .{ .allocator = testing.allocator });
+        const started = ack.started.waitTimeout(testing.io, HeldAck.timeout);
+        mux.deinit();
+        try started;
+        try testing.expect(ack.closed_after_interrupt);
+    }
+}
 
 const Harness = struct {
     io: Io,

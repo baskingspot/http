@@ -161,10 +161,9 @@ pub const Connection = struct {
         /// that dialed it, so the hook must be re-bound before each use; the
         /// old context may be gone.
         setCancel: *const fn (ptr: *anyopaque, cancel: ?Progress) void,
-        /// Wake a read blocked on another thread. Closing a socket does not
-        /// interrupt a blocked `read` on every platform; a multiplexed client
-        /// stops its pump by shutting the socket down first. The default does
-        /// nothing, which is enough for one-request-at-a-time transports.
+        /// A mux transport must interrupt a blocked read, write, or flush
+        /// from another thread. Keep both interfaces valid until `deinit`.
+        /// The default does nothing for single-request transports.
         shutdown: *const fn (ptr: *anyopaque) void = noopShutdown,
     };
 
@@ -194,8 +193,8 @@ pub const Connection = struct {
         self.vtable.setCancel(self.ptr, cancel);
     }
 
-    /// Wake a read blocked on another thread so the owner can tear the
-    /// connection down. The transport stays open until `deinit`.
+    /// Interrupt transport I/O from another thread. The owner joins the
+    /// pump before `deinit` releases the transport.
     pub fn shutdown(self: *Connection) void {
         self.vtable.shutdown(self.ptr);
     }
