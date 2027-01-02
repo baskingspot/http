@@ -20,12 +20,15 @@ const Options = session_mod.Options;
 const common = @import("common.zig");
 const connection_mod = @import("connection.zig");
 const Connection = connection_mod.Connection;
+const direct_wait = @import("direct_wait.zig");
+const Waiter = direct_wait.Waiter;
 
 pub const Exchange = common.Exchange;
 pub const Handler = common.Handler;
 pub const Request = common.Request;
 pub const ResponseOptions = common.ResponseOptions;
 pub const BodyMode = connection_mod.BodyMode;
+pub const Drain = direct_wait.Drain;
 
 // ast-grep-ignore: public-struct-field-default -- options bag; defaults are the policy
 pub const Config = struct {
@@ -44,8 +47,13 @@ pub const Config = struct {
     /// `serve` sets this from the stream. A TLS caller passes the socket handle.
     /// With a handle, a handler deadline can wake the engine during a read.
     /// The engine waits for the plaintext reader, not for socket readiness.
-    /// With `.none` and no connection timeouts, the next input delivers the wake.
+    /// Without a handle, drain, or timer, the next input delivers the wake.
     wait_fd: OptionalFd = .none,
+    /// Share one signal across calls. `requestStop` also stops `run` in accept.
+    drain: ?*Drain = null,
+    /// From the first stop until all streams and output finish. Zero allows
+    /// no grace period. Expiry returns `error.Timeout`.
+    drain_timeout: Io.Duration = .fromSeconds(5),
     /// Time without a nonempty read or a completed output chunk (up to 4 KiB,
     /// including flush). Partial transport writes do not count. Zero disables it.
     idle_timeout: Io.Duration = .zero,
@@ -61,7 +69,7 @@ pub const Config = struct {
     stall_timeout: Io.Duration = .fromSeconds(10),
 };
 
-/// Accept connections until an unrecoverable accept error.
+/// Accept connections until a stop, cancellation, or unrecoverable accept error.
 pub fn run(
     io: Io,
     listener: *Io.net.Server,
@@ -69,18 +77,19 @@ pub fn run(
     config: Config,
 ) !void {
     while (true) {
-        const stream = listener.accept(io) catch |err| switch (err) {
+        const stream = accept(io, listener, config.drain) catch |err| switch (err) {
             error.ConnectionAborted, error.WouldBlock => continue,
             error.ProcessFdQuotaExceeded,
             error.SystemFdQuotaExceeded,
             error.SystemResources,
             => {
-                io.sleep(.fromSeconds(1), .awake) catch |sleep_err| switch (sleep_err) {
+                const retry = Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(1));
+                direct_wait.delay(io, config.drain, retry) catch |sleep_err| switch (sleep_err) {
                     error.Canceled => return,
                 };
                 continue;
             },
-            error.Canceled => return,
+            error.Canceled, error.DrainRequested => return,
             else => return err,
         };
         defer stream.close(io);
@@ -92,6 +101,31 @@ pub fn run(
             continue;
         };
     }
+}
+
+fn accept(io: Io, listener: *Io.net.Server, drain: ?*Drain) !Io.net.Stream {
+    const stop = drain orelse return listener.accept(io);
+    if (stop.isRequested()) return error.DrainRequested;
+    var waiter: Waiter = .init;
+    waiter.attach(io, stop);
+    defer waiter.detach(io);
+    var task = try io.concurrent(acceptTask, .{ io, listener, &waiter });
+    waiter.wait(io, .accept, null) catch |err| {
+        // A successful accept can race either stop or cancellation.
+        const stream = task.cancel(io) catch return err;
+        stream.close(io);
+        return err;
+    };
+    return task.await(io);
+}
+
+fn acceptTask(
+    io: Io,
+    listener: *Io.net.Server,
+    waiter: *Waiter,
+) Io.net.Server.AcceptError!Io.net.Stream {
+    defer waiter.notify(io, .accept);
+    return listener.accept(io);
 }
 
 /// Serve one connection over a transport stream.
@@ -129,14 +163,15 @@ pub fn serve(
 /// `config.read_buffer`, `reader.buffer`, and `writer.buffer` must be disjoint.
 /// Overlap returns `error.OverlappingBuffers` before any I/O.
 ///
-/// Timed I/O requires `Io.concurrent` and cancelable transport operations.
+/// Timed I/O and drain require `Io.concurrent` and cancelable transport operations.
 /// A handler wake leaves one read in flight, so the reader must support a
-/// concurrent writer. `tls_std` supports this. Without `wait_fd` or connection
-/// timeouts, the next input delivers the wake.
+/// concurrent writer. `tls_std` supports this. Without `wait_fd`, a drain signal,
+/// or connection timeouts, the next input delivers the wake.
 ///
-/// A connection timeout cancels the transport tasks and returns `error.Timeout`.
-/// The engine joins all tasks before it returns. The caller owns transport
-/// teardown. Do not flush the writer again after a timeout.
+/// A drain sends GOAWAY and lets active streams finish. A connection or drain
+/// timeout cancels the transport tasks and returns `error.Timeout`. The engine
+/// joins all tasks before it returns. The caller owns transport teardown.
+/// Do not flush the writer again after cancellation or a timeout.
 ///
 /// A run of empty reads that lasts for `stall_timeout` causes
 /// `error.ReaderStalled`. Signal end of input with `error.EndOfStream`.
@@ -169,16 +204,25 @@ pub fn serveIo(
     defer conn.deinit();
     conn.start(started);
 
-    var timers: Timers = .{ .config = &config, .started = started, .last_active = started };
+    var timers: Timers = .{
+        .config = &config,
+        .started = started,
+        .last_active = started,
+        .waiter = .init,
+        .drain_until = null,
+    };
+    if (config.drain) |stop| timers.waiter.attach(io, stop);
+    defer timers.waiter.detach(io);
     var pending: PendingRead = .init;
     defer pending.cancel(io);
     var out_buffer: [4096]u8 = undefined;
     var input: []const u8 = &.{};
     var stall_at: ?Io.Timestamp = null;
-    const can_wait = config.wait_fd.get() != null or timers.enabled();
+    const can_wait = config.wait_fd.get() != null or config.drain != null or timers.enabled();
 
     while (true) {
         try io.checkCancel();
+        try timers.checkStop(io, &conn);
         const now: Io.Timestamp = .now(io, .awake);
         try checkDeadline(timers.closeAt(&conn), now);
         if (input.len != 0) {
@@ -196,6 +240,7 @@ pub fn serveIo(
         };
         const wrote = try timers.flush(io, &conn, writer, &out_buffer);
         if (conn.isClosed()) return;
+        if (timers.drain_until != null and !conn.hasActiveStreams()) return;
         // Sending unparks handlers. Give them a turn before the next read.
         if (progress or wrote) stall_at = null;
         if (input.len != 0 or wrote) continue;
@@ -203,7 +248,14 @@ pub fn serveIo(
         const close_at = timers.closeAt(&conn);
         const wake_at = if (can_wait) earlier(conn.wakeDeadline(), stall_at) else null;
         const until = earlier(close_at, wake_at);
-        const n = pending.read(io, reader, config.read_buffer, until) catch |err| switch (err) {
+        const n = pending.read(
+            io,
+            &timers.waiter,
+            reader,
+            config.read_buffer,
+            until,
+        ) catch |err| switch (err) {
+            error.DrainRequested => continue,
             error.EndOfStream => return,
             error.Timeout => {
                 try checkDeadline(close_at, .now(io, .awake));
@@ -224,7 +276,13 @@ pub fn serveIo(
             } else if (config.stall_timeout.nanoseconds > 0) {
                 stall_at = after.addDuration(config.stall_timeout);
             }
-            if (can_wait) try retryAfterEmptyRead(io, after, earlier(until, stall_at));
+            if (can_wait) {
+                const retry_at = after.addDuration(.fromMilliseconds(10));
+                const retry = earlier(retry_at, earlier(until, stall_at)).?;
+                if (retry.nanoseconds > after.nanoseconds) {
+                    try direct_wait.delay(io, timers.waiter.drain, retry);
+                }
+            }
             continue;
         }
         timers.last_active = after;
@@ -255,10 +313,9 @@ fn takeBuffered(reader: *Io.Reader, read_buffer: []u8) usize {
 /// TLS can hold plaintext or whole records outside `Reader.buffered()`. Only
 /// a read can tell. A timer must not discard a read that races the wake.
 const PendingRead = struct {
-    done: Io.Event,
     task: ?Io.Future(Io.Reader.Error!usize),
 
-    const init: PendingRead = .{ .done = .unset, .task = null };
+    const init: PendingRead = .{ .task = null };
 
     fn cancel(self: *PendingRead, io: Io) void {
         if (self.task) |*task| {
@@ -270,6 +327,7 @@ const PendingRead = struct {
     fn read(
         self: *PendingRead,
         io: Io,
+        waiter: *Waiter,
         reader: *Io.Reader,
         buffer: []u8,
         until: ?Io.Timestamp,
@@ -281,23 +339,18 @@ const PendingRead = struct {
             // `readVec` can block for more after it copies a short buffered tail.
             const buffered = takeBuffered(reader, buffer);
             if (buffered != 0) return buffered;
-            if (until == null) return readOnce(reader, buffer);
-            self.done.reset();
-            self.task = try io.concurrent(readTask, .{ io, reader, buffer, &self.done });
+            if (until == null and waiter.drain == null) return readOnce(reader, buffer);
+            self.task = try io.concurrent(readTask, .{ io, reader, buffer, waiter });
         }
         // Only the task touches the reader and its destination until the join.
-        const timeout: Io.Timeout = if (until) |at|
-            .{ .deadline = at.withClock(.awake) }
-        else
-            .none;
-        try self.done.waitTimeout(io, timeout);
+        try waiter.wait(io, .read, until);
         const result = self.task.?.await(io);
         self.task = null;
         return result;
     }
 
-    fn readTask(io: Io, reader: *Io.Reader, buffer: []u8, done: *Io.Event) Io.Reader.Error!usize {
-        defer done.set(io);
+    fn readTask(io: Io, reader: *Io.Reader, buffer: []u8, waiter: *Waiter) Io.Reader.Error!usize {
+        defer waiter.notify(io, .read);
         return readOnce(reader, buffer);
     }
 
@@ -314,16 +367,19 @@ fn earlier(a: ?Io.Timestamp, b: ?Io.Timestamp) ?Io.Timestamp {
     return if (left.nanoseconds <= right.nanoseconds) left else right;
 }
 
-/// Only an empty refill needs a retry delay. Ordinary socket reads sleep in `Io`.
-fn retryAfterEmptyRead(io: Io, now: Io.Timestamp, until: ?Io.Timestamp) !void {
-    const retry = earlier(now.addDuration(.fromMilliseconds(10)), until).?;
-    if (retry.nanoseconds > now.nanoseconds) try retry.withClock(.awake).wait(io);
-}
-
 const Timers = struct {
     config: *const Config,
     started: Io.Timestamp,
     last_active: Io.Timestamp,
+    waiter: Waiter,
+    drain_until: ?Io.Timestamp,
+
+    fn checkStop(self: *Timers, io: Io, conn: *Connection) !void {
+        const at = self.waiter.stopTime() orelse return;
+        self.waiter.detach(io);
+        self.drain_until = at.addDuration(self.config.drain_timeout);
+        try conn.beginDrain();
+    }
 
     fn enabled(self: *const Timers) bool {
         return self.config.idle_timeout.nanoseconds > 0 or
@@ -344,19 +400,19 @@ const Timers = struct {
         if (config.idle_timeout.nanoseconds > 0) {
             at = earlier(at, self.last_active.addDuration(config.idle_timeout));
         }
-        return at;
+        return earlier(at, self.drain_until);
     }
 
     fn flush(self: *Timers, io: Io, conn: *Connection, w: *Io.Writer, out: []u8) !bool {
         if (!conn.hasPendingOutput()) return false;
         while (conn.hasPendingOutput()) {
-            const until = self.closeAt(conn);
+            try self.checkStop(io, conn);
             const n = conn.send(out);
             assert(n != 0);
-            if (until) |at| {
-                try writeBefore(io, w, out[0..n], at);
+            if (self.waiter.drain != null or self.closeAt(conn) != null) {
+                try self.writeBefore(io, conn, w, out[0..n]);
                 const after: Io.Timestamp = .now(io, .awake);
-                try checkDeadline(at, after);
+                try checkDeadline(self.closeAt(conn), after);
                 self.last_active = after;
             } else {
                 try w.writeAll(out[0..n]);
@@ -364,6 +420,33 @@ const Timers = struct {
             }
         }
         return true;
+    }
+
+    /// A stop can arrive inside `writeAll` or `flush`. Keep the same write
+    /// alive, but bound it by the deadline from the first stop.
+    fn writeBefore(
+        self: *Timers,
+        io: Io,
+        conn: *Connection,
+        w: *Io.Writer,
+        bytes: []const u8,
+    ) !void {
+        const until = self.closeAt(conn);
+        try checkDeadline(until, .now(io, .awake));
+        var task = try io.concurrent(writeTask, .{ io, w, bytes, &self.waiter });
+        errdefer task.cancel(io) catch |err| {
+            _ = @errorName(err);
+        };
+        self.waiter.wait(io, .write, until) catch |err| switch (err) {
+            error.DrainRequested => {
+                try self.checkStop(io, conn);
+                const adjusted = self.closeAt(conn);
+                try checkDeadline(adjusted, .now(io, .awake));
+                try self.waiter.wait(io, .write, adjusted);
+            },
+            else => return err,
+        };
+        try task.await(io);
     }
 };
 
@@ -373,21 +456,8 @@ fn checkDeadline(until: ?Io.Timestamp, now: Io.Timestamp) !void {
     }
 }
 
-/// A writable socket can still block in either `writeAll` or `flush`. The
-/// task borrows only the writer and one output slice, never the connection.
-fn writeBefore(io: Io, w: *Io.Writer, bytes: []const u8, until: Io.Timestamp) !void {
-    try checkDeadline(until, .now(io, .awake));
-    var done: Io.Event = .unset;
-    var task = try io.concurrent(writeTask, .{ io, w, bytes, &done });
-    errdefer task.cancel(io) catch |err| {
-        _ = @errorName(err);
-    };
-    try done.waitTimeout(io, .{ .deadline = until.withClock(.awake) });
-    try task.await(io);
-}
-
-fn writeTask(io: Io, w: *Io.Writer, bytes: []const u8, done: *Io.Event) Io.Writer.Error!void {
-    defer done.set(io);
+fn writeTask(io: Io, w: *Io.Writer, bytes: []const u8, waiter: *Waiter) Io.Writer.Error!void {
+    defer waiter.notify(io, .write);
     try w.writeAll(bytes);
     try w.flush();
 }

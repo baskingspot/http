@@ -1232,9 +1232,15 @@ core.
 and returns `error.Timeout`. Timed I/O requires `std.Io.concurrent` and a
 transport that supports cancellation. Handler deadlines only wake the handler.
 
-The readiness `Config` adds `write_timeout`, `accept_backoff`, `drain_timeout`,
-and a `transport` for the record layer. `requestStop()` sends GOAWAY, stops
-accepting, and waits for active streams until `drain_timeout` expires.
+For graceful shutdown, share a `var stop: h2.engine.direct.Drain = .init` with
+`Config.drain = &stop`. Call `stop.requestStop(io)` once. The direct engine
+sends GOAWAY and lets active streams finish. `drain_timeout` starts at the
+first stop and defaults to five seconds. It also bounds a blocked write.
+`run` stops its accept loop. With `serve` or `serveIo`, the caller owns that loop.
+
+The readiness `Config` adds `write_timeout`, `accept_backoff`, and a
+`transport` for the record layer. `requestStop()` sends GOAWAY and stops
+new connections. Active streams can finish until `drain_timeout` expires.
 `just conformance-run-readiness` runs h2spec strict against it.
 
 ## TLS lives in `http.tls`

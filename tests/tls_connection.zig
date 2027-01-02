@@ -332,6 +332,7 @@ const TlsBody = struct {
     const split = 3;
 
     server: tls_std.Server = undefined,
+    drain: ?*http.h2.engine.direct.Drain = null,
     received: usize = 0,
     pending: bool = false,
     expired: bool = false,
@@ -356,6 +357,7 @@ const TlsBody = struct {
                         }};
                         try testing.expectEqual(0, try std.posix.poll(&fds, 0));
                         self.pending = true;
+                        if (self.drain) |signal| signal.requestStop(testing.io);
                         const wake = Io.Clock.now(.awake, testing.io).addDuration(.fromSeconds(1));
                         exchange.setDeadline(try .init(try .fromStd(wake)));
                     }
@@ -400,12 +402,22 @@ const TlsBody = struct {
             .write_buffer = &.{},
             .max_streams = 4,
             .body_mode = .stream,
-            .wait_fd = .init(self.server.socketHandle()),
+            .drain = self.drain,
+            .wait_fd = if (self.drain != null) .none else .init(self.server.socketHandle()),
         });
     }
 };
 
 test "direct TLS reads pending DATA before the handler deadline (RFC 9113 §6.1)" {
+    try testTlsBody(null);
+}
+
+test "a direct drain finishes the DATA that TLS already holds (RFC 9113 §6.1, §6.8)" {
+    var signal: http.h2.engine.direct.Drain = .init;
+    try testTlsBody(&signal);
+}
+
+fn testTlsBody(drain: ?*http.h2.engine.direct.Drain) !void {
     const io = testing.io;
     const gpa = testing.allocator;
     var session: http.h2.Session = try .init(gpa, .{ .role = .client });
@@ -437,7 +449,7 @@ test "direct TLS reads pending DATA before the handler deadline (RFC 9113 §6.1)
     const socket = try listener.socket.address.connect(io, .{ .mode = .stream });
     defer socket.close(io);
     const peer = try listener.accept(io);
-    var app: TlsBody = .{};
+    var app: TlsBody = .{ .drain = drain };
     const args = .{ &app, peer, leaf, key.signer(), first };
     var serving = io.concurrent(TlsBody.serve, args) catch |err| {
         peer.close(io);
@@ -446,8 +458,8 @@ test "direct TLS reads pending DATA before the handler deadline (RFC 9113 §6.1)
     defer serving.cancel(io) catch |err| {
         _ = @errorName(err);
     };
-    try sendTlsBody(io, socket, &session, &bytes, len);
-    try socket.shutdown(io, .send);
+    try sendTlsBody(io, socket, &session, &bytes, len, drain != null);
+    if (drain == null) try socket.shutdown(io, .send);
     try serving.await(io);
     try testing.expect(app.pending);
     try testing.expect(!app.expired);
@@ -460,6 +472,7 @@ fn sendTlsBody(
     session: *http.h2.Session,
     bytes: []u8,
     len: usize,
+    expect_goaway: bool,
 ) !void {
     const gpa = testing.allocator;
     const ca = try pemAlloc(gpa, ca_b64);
@@ -476,15 +489,23 @@ fn sendTlsBody(
     defer client.deinit();
     try client.writer().writeAll(bytes[0..len]);
     try client.writer().flush();
+    var goaway = false;
     while (true) {
         if (try session.nextEvent(gpa)) |event| {
             switch (event) {
                 .response => |response| {
                     try testing.expectEqual(.ok, response.head.status);
                     try testing.expect(response.end_stream);
+                    try testing.expectEqual(expect_goaway, goaway);
                     break;
                 },
-                .connection_error, .reset, .goaway => return error.UnexpectedResponse,
+                .goaway => |stop| {
+                    try testing.expect(!goaway);
+                    try testing.expectEqual(.no_error, stop.code);
+                    try testing.expectEqual(1, stop.last_stream_id);
+                    goaway = true;
+                },
+                .connection_error, .reset => return error.UnexpectedResponse,
                 else => continue,
             }
         }

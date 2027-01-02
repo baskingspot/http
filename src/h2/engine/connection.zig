@@ -314,6 +314,12 @@ pub const Connection = struct {
         return self.session.hasPendingOutput();
     }
 
+    /// Count a stream from the first HEADERS frame, even before the last
+    /// CONTINUATION creates an exchange (RFC 9113 §5.1, §6.8).
+    pub fn hasActiveStreams(self: *const Connection) bool {
+        return self.session.streams.count() != 0;
+    }
+
     /// Queue a GOAWAY and leave the connection open for its active streams.
     pub fn beginDrain(self: *Connection) !void {
         if (self.session.isClosed()) return;

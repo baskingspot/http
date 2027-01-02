@@ -96,7 +96,6 @@ fn serveConnection(gpa: Allocator, io: Io, stream: Io.net.Stream) !void {
         .alpn = &.{"h2"},
     }, &scratch);
     defer conn.deinit();
-    defer conn.close();
 
     const alpn = conn.selectedAlpn() orelse return error.NoAlpn;
     if (!std.mem.eql(u8, alpn, "h2")) return error.WrongAlpn;
@@ -118,4 +117,6 @@ fn serveConnection(gpa: Allocator, io: Io, stream: Io.net.Stream) !void {
             .common = .{},
         },
     );
+    // Only a clean return permits a fresh flush and close_notify.
+    conn.close();
 }

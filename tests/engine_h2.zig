@@ -658,11 +658,13 @@ test "wait_fd limits the empty-read delay to the remaining stall budget" {
     try testing.expectEqual(1, source.reads);
 }
 
-/// A reader that cannot complete until the connection cancels it. Its last
-/// write to the borrowed destination must precede the return from `serveIo`.
+/// Hold one read until cancellation or an explicit reply. The last write to
+/// the borrowed destination must precede the return from `serveIo`.
 const HeldRead = struct {
     reader: Io.Reader,
     started: Io.Event = .unset,
+    reply_ready: Io.Event = .unset,
+    reply: []const u8 = &.{},
     canceled: bool = false,
     reads: usize = 0,
 
@@ -682,14 +684,15 @@ const HeldRead = struct {
     fn readVec(r: *Io.Reader, data: [][]u8) Io.Reader.Error!usize {
         const self: *HeldRead = @alignCast(@fieldParentPtr("reader", r));
         self.reads += 1;
+        if (self.reads != 1) return error.ReadFailed;
         self.started.set(testing.io);
-        var block: Io.Event = .unset;
-        block.waitTimeout(testing.io, testTimeout()) catch |err| {
+        self.reply_ready.waitTimeout(testing.io, testTimeout()) catch |err| {
             self.canceled = err == error.Canceled;
             data[0][0] = 0xa5;
             return error.ReadFailed;
         };
-        unreachable;
+        @memcpy(data[0][0..self.reply.len], self.reply);
+        return self.reply.len;
     }
 };
 
@@ -918,12 +921,14 @@ test "input progress resets idle but not total (RFC 9113 §3.4)" {
 
 const HeldWrite = struct {
     writer: Io.Writer,
+    stop: ?*engine.Drain = null,
     canceled: bool = false,
     calls: usize = 0,
 
     fn drain(w: *Io.Writer, data: []const []const u8, _: usize) Io.Writer.Error!usize {
         const self: *HeldWrite = @alignCast(@fieldParentPtr("writer", w));
         self.calls += 1;
+        if (self.stop) |stop| stop.requestStop(testing.io);
         var block: Io.Event = .unset;
         block.waitTimeout(testing.io, testTimeout()) catch |err| {
             // The writer still owns the borrowed bytes until cancellation returns.
@@ -963,6 +968,272 @@ test "the total deadline cancels a blocked SETTINGS write or flush (RFC 9113 §3
         try testing.expectEqual(1, sink.calls);
         try testing.expect(sink.canceled);
     }
+}
+
+/// The peer withholds its CONTINUATION and DATA until the GOAWAY flush.
+const DrainOutput = struct {
+    writer: Io.Writer,
+    peer: *HeldRead,
+
+    fn onFlush(w: *Io.Writer) Io.Writer.Error!void {
+        const self: *DrainOutput = @alignCast(@fieldParentPtr("writer", w));
+        if (findFrame(w.buffered(), .goaway) != null) self.peer.reply_ready.set(testing.io);
+    }
+};
+
+test "one stop wakes idle and active reads and refuses a late stream (RFC 9113 §6.8)" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const frame = http.h2.frame;
+    var signal: engine.Drain = .init;
+    var client: http.h2.Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+
+    // The initial HEADERS opens stream 1, but the engine has no handler slot
+    // for it until CONTINUATION completes the block (RFC 9113 §5.1, §6.10).
+    var initial: [1024]u8 = undefined;
+    const preface = client.send(&initial);
+    const first = try client.submitRequest(gpa, &request_fields, false);
+    var encoded: [512]u8 = undefined;
+    const len = client.send(&encoded);
+    var start: frame.Writer = .init(initial[preface..]);
+    try start.begin(.headers, 0, first);
+    try start.bytes(encoded[9 .. len - 1]);
+    start.end();
+    var rest: [1024]u8 = undefined;
+    var end: frame.Writer = .init(&rest);
+    try end.begin(.continuation, frame.flags.end_headers, first);
+    try end.byte(encoded[len - 1]);
+    end.end();
+    const late = try client.submitRequest(gpa, &request_fields, true);
+    _ = try client.submitData(gpa, first, "body", true);
+    const tail = client.send(rest[end.written().len..]);
+    try testing.expect(!client.hasPendingOutput());
+
+    var idle: HeldRead = .init(&.{});
+    var idle_app: TestApp = .{};
+    var idle_in: [1024]u8 = undefined;
+    var idle_out: [1024]u8 = undefined;
+    var idle_writer: Io.Writer = .fixed(&idle_out);
+    var idle_task = try io.concurrent(engine.serveIo, .{
+        io,
+        &idle.reader,
+        &idle_writer,
+        idle_app.handler(),
+        .{ .allocator = gpa, .read_buffer = &idle_in, .write_buffer = &.{}, .drain = &signal },
+    });
+    errdefer idle_task.cancel(io) catch |err| {
+        _ = @errorName(err);
+    };
+    try idle.started.waitTimeout(io, testTimeout());
+
+    var active: HeldRead = .init(initial[0 .. preface + start.written().len]);
+    active.reply = rest[0 .. end.written().len + tail];
+    var app: TestApp = .{};
+    var input: [1024]u8 = undefined;
+    var output: [1024]u8 = undefined;
+    var sink: DrainOutput = .{
+        .writer = .{
+            .vtable = &.{ .drain = Io.Writer.fixedDrain, .flush = DrainOutput.onFlush },
+            .buffer = &output,
+        },
+        .peer = &active,
+    };
+    var serving = try io.concurrent(engine.serveIo, .{
+        io,
+        &active.reader,
+        &sink.writer,
+        app.handler(),
+        .{ .allocator = gpa, .read_buffer = &input, .write_buffer = &.{}, .drain = &signal },
+    });
+    errdefer serving.cancel(io) catch |err| {
+        _ = @errorName(err);
+    };
+    try active.started.waitTimeout(io, testTimeout());
+    signal.requestStop(io);
+    try idle_task.await(io);
+    try serving.await(io);
+
+    try testing.expect(idle.canceled);
+    try testing.expectEqual(0xa5, idle_in[0]);
+    const idle_goaway = findFrame(idle_writer.buffered(), .goaway) orelse return error.NoGoaway;
+    try testing.expectEqual(0, std.mem.readInt(u64, idle_goaway[0..8], .big));
+    try testing.expectEqual(1, active.reads);
+    try testing.expectEqual(1, app.seen);
+    const bytes = sink.writer.buffered();
+    try testing.expectEqual(bytes.len, client.receive(bytes));
+    var goaway = false;
+    var refused = false;
+    var complete = false;
+    while (try client.nextEvent(gpa)) |event| switch (event) {
+        .goaway => |stop| {
+            try testing.expect(!goaway);
+            try testing.expectEqual(.no_error, stop.code);
+            try testing.expectEqual(first, stop.last_stream_id);
+            goaway = true;
+        },
+        .reset => |reset| {
+            try testing.expect(goaway and !refused);
+            try testing.expectEqual(late, reset.stream_id);
+            try testing.expectEqual(.refused_stream, reset.code);
+            refused = true;
+        },
+        .data => |data| {
+            try testing.expect(goaway and data.end_stream);
+            try testing.expectEqual(first, data.stream_id);
+            try testing.expectEqualStrings("hello", data.bytes);
+            complete = true;
+        },
+        .connection_error => return error.ConnectionError,
+        else => {},
+    };
+    try testing.expect(goaway and refused and complete);
+}
+
+test "a drain bounds a write already in progress and a blocked GOAWAY flush (RFC 9113 §6.8)" {
+    var storage: [1024]u8 = undefined;
+    for ([_][]u8{ &.{}, &storage }) |buffer| {
+        var signal: engine.Drain = .init;
+        // In the first case the writer requests a stop from inside writeAll.
+        // In the second, SETTINGS and GOAWAY are in a single blocked flush.
+        if (buffer.len != 0) signal.requestStop(testing.io);
+        var sink: HeldWrite = .{
+            .writer = .{ .buffer = buffer, .vtable = &.{ .drain = HeldWrite.drain } },
+            .stop = &signal,
+        };
+        var reader: Io.Reader = .fixed("");
+        var read_buffer: [1024]u8 = undefined;
+        var app: TestApp = .{};
+        try testing.expectError(error.Timeout, engine.serveIo(
+            testing.io,
+            &reader,
+            &sink.writer,
+            app.handler(),
+            .{
+                .allocator = testing.allocator,
+                .read_buffer = &read_buffer,
+                .write_buffer = &.{},
+                .drain = &signal,
+                .drain_timeout = .fromMilliseconds(500),
+            },
+        ));
+        try testing.expectEqual(1, sink.calls);
+        try testing.expect(sink.canceled);
+        if (buffer.len != 0) try testing.expect(findFrame(sink.writer.buffered(), .goaway) != null);
+    }
+}
+
+test "a second stop cannot restart the drain clock (RFC 9113 §6.8)" {
+    var input: TimedInput = .init(&.{});
+    defer input.deinit();
+    const io = input.io();
+    var signal: engine.Drain = .init;
+    signal.requestStop(io);
+    input.elapsed_ms.store(5000, .release);
+    signal.requestStop(io);
+    var read_buffer: [1024]u8 = undefined;
+    var output: [1024]u8 = undefined;
+    var writer: Io.Writer = .fixed(&output);
+    var app: TestApp = .{};
+    const result = engine.serveIo(io, &input.reader, &writer, app.handler(), .{
+        .allocator = testing.allocator,
+        .read_buffer = &read_buffer,
+        .write_buffer = &.{},
+        .drain = &signal,
+    });
+    try testing.expectError(error.Timeout, result);
+    try testing.expectEqual(0, writer.end);
+}
+
+test "drain expiry and cancellation both join the active read (RFC 9113 §6.8)" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    var client: http.h2.Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    _ = try client.submitRequest(gpa, &request_fields, false);
+    var request: [1024]u8 = undefined;
+    const len = client.send(&request);
+    for ([_]bool{ false, true }) |cancel| {
+        var signal: engine.Drain = .init;
+        var reader: HeldRead = .init(request[0..len]);
+        var app: TestApp = .{};
+        var input: [1024]u8 = undefined;
+        var output: [1024]u8 = undefined;
+        var writer: Io.Writer = .fixed(&output);
+        var serving = try io.concurrent(engine.serveIo, .{
+            io, &reader.reader, &writer, app.handler(),
+            .{
+                .allocator = gpa,
+                .read_buffer = &input,
+                .write_buffer = &.{},
+                .drain = &signal,
+                .drain_timeout = .fromMilliseconds(200),
+            },
+        });
+        errdefer serving.cancel(io) catch |err| {
+            _ = @errorName(err);
+        };
+        try reader.started.waitTimeout(io, testTimeout());
+        if (cancel) {
+            try testing.expectError(error.Canceled, serving.cancel(io));
+        } else {
+            signal.requestStop(io);
+            try testing.expectError(error.Timeout, serving.await(io));
+        }
+        try testing.expectEqual(1, reader.reads);
+        try testing.expect(reader.canceled);
+        try testing.expectEqual(0xa5, input[0]);
+        try testing.expectEqual(0, signal.waiters.len());
+    }
+}
+
+test "direct run joins a pending accept on stop without a watcher task" {
+    const Probe = struct {
+        const Self = @This();
+
+        threaded: Io.Threaded,
+        signal: engine.Drain = .init,
+        canceled: bool = false,
+
+        fn accept(
+            userdata: ?*anyopaque,
+            _: Io.net.Socket.Handle,
+            _: Io.net.Server.AcceptOptions,
+        ) Io.net.Server.AcceptError!Io.net.Socket {
+            const threaded: *Io.Threaded = @ptrCast(@alignCast(userdata));
+            const self: *Self = @alignCast(@fieldParentPtr("threaded", threaded));
+            const io = threaded.io();
+            self.signal.requestStop(io);
+            var block: Io.Event = .unset;
+            block.waitTimeout(io, testTimeout()) catch |err| {
+                self.canceled = err == error.Canceled;
+                return error.Canceled;
+            };
+            unreachable;
+        }
+    };
+    var probe: Probe = .{
+        .threaded = .init(testing.allocator, .{ .concurrent_limit = .limited(1) }),
+    };
+    defer probe.threaded.deinit();
+    var io = probe.threaded.io();
+    var vtable = io.vtable.*;
+    vtable.netAccept = Probe.accept;
+    io.vtable = &vtable;
+    const address: Io.net.IpAddress = try .parseLiteral("127.0.0.1:0");
+    var listener = try address.listen(io, .{ .mode = .stream });
+    defer listener.deinit(io);
+    var app: TestApp = .{};
+    var input: [256]u8 = undefined;
+    var output: [256]u8 = undefined;
+    try engine.run(io, &listener, app.handler(), .{
+        .allocator = testing.allocator,
+        .read_buffer = &input,
+        .write_buffer = &output,
+        .drain = &probe.signal,
+    });
+    try testing.expect(probe.canceled);
+    try testing.expectEqual(0, probe.signal.waiters.len());
 }
 
 test "buffered input is drained before the engine waits on the socket" {
