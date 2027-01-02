@@ -914,6 +914,11 @@ try client.init(gpa, io, .{ .tls = connector.handle() });
 names come from the URL host, so `RequestOptions.address` pins the address
 without changing SNI or the DNS-ID check.
 
+That seam keeps the client's HTTP logic protocol-neutral: the core names no TLS
+type, so an `https` connector comes from `http.tls` or from any module that
+fills the vtable. `transport.Connection` is already the shape
+`http.tls.client.Connection` implements.
+
 `RequestOptions.proxy` sends a request through an HTTP proxy, and
 `Proxy.authorization` is the `Proxy-Authorization` value it gets. An `http` URL
 goes to the proxy in absolute form. For an `https` URL the connector asks for a
@@ -923,10 +928,42 @@ or `error.TunnelRefused`. The client never reads `https_proxy` or `no_proxy`
 from the environment, never dials around a proxy you set, and speaks no SOCKS;
 h2c through a proxy is `error.ProxyUnsupported`.
 
-That seam keeps the client's HTTP logic protocol-neutral: the core names no TLS
-type, so an `https` connector comes from `http.tls` or from any module that
-fills the vtable. `transport.Connection` is already the shape
-`http.tls.client.Connection` implements.
+For per-URL selection, pass trusted values to `RequestOptions.proxy_env`.
+Keep the strings valid until `fetch` or `send` returns. In a CGI process,
+never trust `HTTP_PROXY` from a request header.
+
+```zig
+var response = try client.fetch(url_text, .{
+    .method = .GET,
+    .proxy_env = .{
+        .http_proxy = "http://proxy.example:3128",
+        .https_proxy = "proxy.example:3128",
+        .no_proxy = "internal.example,127.0.0.1,[::1]:443",
+    },
+});
+defer response.body.close();
+```
+
+`client.ProxyEnv.proxyFor(url)` selects the route before each request, including
+redirects. An explicit `proxy` overrides `proxy_env` for the entire chain.
+Without an explicit proxy, `proxy_env` rejects `address` and caller-supplied
+`Proxy-Authorization` with `error.InvalidConfig`.
+
+The destination scheme selects `http_proxy` or `https_proxy`. A missing or empty
+value means direct. Both accept an HTTP proxy as `host[:port]` or
+`http://host[:port]/`. The default port is 80. Invalid proxy addresses,
+userinfo and unsupported schemes return `error.InvalidProxy`.
+
+`no_proxy` is a comma-separated list. It matches the URL host without DNS lookups.
+
+- `*` bypasses the proxy for all hosts.
+- `example.org` matches that name and its subdomains, without regard to case.
+- `.example.org` matches only subdomains.
+- IP addresses match by value. A port restricts an entry to that destination port.
+  IPv6 with a port requires brackets.
+
+Nothing bypasses the proxy by default, not even loopback. Invalid entries,
+including unsupported CIDR ranges, return `error.InvalidNoProxy`.
 
 One deadline covers the dial and every later read and write. Reads go through
 `Io.Batch`, which on the threaded backend is a `poll(2)` with the remaining

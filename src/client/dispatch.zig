@@ -22,11 +22,13 @@ const time = @import("stdx").time;
 const h1 = @import("../h1/client/streaming.zig");
 const h2 = @import("../h2/client/client.zig");
 const Header = @import("../header.zig").Header;
+const Headers = @import("../header.zig").Headers;
 const Method = @import("../method.zig").Method;
 const uri = @import("../uri.zig");
 const Url = uri.Url;
 const common = @import("common.zig");
 const plain = @import("plain.zig");
+const ProxyEnv = @import("proxy_env.zig").ProxyEnv;
 const transport = @import("transport.zig");
 
 pub const Protocol = common.Protocol;
@@ -78,13 +80,27 @@ pub const RequestOptions = struct {
     progress: ?transport.Progress = null,
     /// Connect here instead of resolving the URL's host, or the proxy's.
     address: ?Io.net.IpAddress = null,
-    /// Send through this proxy, and every redirect that is followed too. A
-    /// caller that picks a proxy by host follows redirects itself.
+    /// Use this proxy for every hop. An explicit proxy overrides `proxy_env`.
     proxy: ?transport.Proxy = null,
+    /// Select a proxy for each URL from caller-supplied values. The client
+    /// never reads the environment. Without an explicit proxy, do not combine
+    /// this option with `address` or a `Proxy-Authorization` header.
+    proxy_env: ?ProxyEnv = null,
     /// Follow a `Location` on 301, 302, 303, 307, and 308.
     follow_redirects: bool = true,
     /// Refuse a chain longer than this with `error.TooManyRedirects`.
     max_redirects: u8 = 10,
+
+    fn selector(self: *const RequestOptions) error{InvalidConfig}!?ProxyEnv {
+        if (self.proxy != null or self.proxy_env == null) return null;
+        // An address pin overrides the dial destination. A raw proxy credential
+        // can reach a direct origin or travel inside a tunnel (RFC 9110 §11.7.2).
+        const headers: Headers = .{ .items = self.headers };
+        if (self.address != null or headers.get("Proxy-Authorization") != null) {
+            return error.InvalidConfig;
+        }
+        return self.proxy_env;
+    }
 };
 
 pub const Client = struct {
@@ -338,6 +354,7 @@ pub const Client = struct {
         const previous = self.final_url;
         self.final_url = null;
         defer if (previous) |old| self.allocator.free(old);
+        const selector = try options.selector();
         var attempt = options;
         var current = url;
         var hops: u8 = 0;
@@ -358,6 +375,7 @@ pub const Client = struct {
             if (self.final_url) |old| self.allocator.free(old);
             self.final_url = final_url;
             attempt.headers = if (filtered) |headers| headers else options.headers;
+            if (selector) |env| attempt.proxy = try env.proxyFor(current);
             var response = try self.sendOnce(current, attempt);
             response.final_url = self.final_url;
 
@@ -835,6 +853,7 @@ const RetryFake = struct {
     const Connection = struct {
         server: *RetryFake = undefined,
         index: usize = 0,
+        proxy: ?transport.Proxy = null,
         reader: Io.Reader = undefined,
         writer: Io.Writer = undefined,
         offset: usize = 0,
@@ -967,13 +986,14 @@ const RetryFake = struct {
 
     const writer_vtable: Io.Writer.VTable = .{ .drain = Connection.drain };
 
-    fn connect(ptr: *anyopaque, _: transport.Context) anyerror!transport.Connection {
+    fn connect(ptr: *anyopaque, context: transport.Context) anyerror!transport.Connection {
         const self: *RetryFake = @ptrCast(@alignCast(ptr));
         if (self.dials >= self.connections.len) return error.TooManyDials;
         const connection = &self.connections[self.dials];
         connection.* = .{
             .server = self,
             .index = self.dials,
+            .proxy = context.proxy,
             .reader = .{ .vtable = &reader_vtable, .buffer = &.{}, .seek = 0, .end = 0 },
             .writer = .{ .vtable = &writer_vtable, .buffer = &.{}, .end = 0 },
         };
@@ -993,6 +1013,70 @@ const RetryFake = struct {
         return .{ .ptr = self, .vtable = &connector_vtable };
     }
 };
+
+test "NO_PROXY prevents reuse of a tunnel to the same URL (RFC 9110 §9.3.6)" {
+    var fake: RetryFake = .{ .failure = .{ .read = error.Canceled } };
+    var client: Client = undefined;
+    try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
+    defer client.deinit();
+    for ([_][]const u8{ "", "example.test" }) |exceptions| {
+        var response = try client.fetch("https://example.test/", .{
+            .method = .GET,
+            .proxy_env = .{
+                .http_proxy = "other:8080",
+                .https_proxy = "proxy:3128",
+                .no_proxy = exceptions,
+            },
+        });
+        const body = try response.readBody(testing.allocator, .limited(16));
+        defer testing.allocator.free(body);
+        response.body.close();
+    }
+    try testing.expectEqual(2, fake.dials);
+    try testing.expect(!fake.stale_failed);
+    const proxy = fake.connections[0].proxy orelse return error.MissingProxy;
+    try testing.expectEqualStrings("proxy", proxy.host);
+    try testing.expectEqual(3128, proxy.port);
+    try testing.expectEqual(null, fake.connections[1].proxy);
+}
+
+test "a scheme-only redirect validates the next proxy before the dial (RFC 9110 §15.4)" {
+    const NeverDial = struct {
+        fn stop(_: *anyopaque, _: transport.Phase) bool {
+            return false;
+        }
+    };
+    var fake: RetryFake = .{
+        .response = "HTTP/1.1 302 Found\r\nLocation: http://origin.test:8443/next\r\n" ++
+            "Content-Length: 0\r\n\r\n",
+    };
+    var client: Client = undefined;
+    try client.init(testing.allocator, testing.io, .{ .tls = fake.handle() });
+    defer client.deinit();
+    try testing.expectError(error.InvalidProxy, client.fetch("https://origin.test:8443/", .{
+        .method = .GET,
+        .progress = .{ .context = undefined, .step = NeverDial.stop },
+        .proxy_env = .{ .https_proxy = "proxy:3128", .http_proxy = "user:pass@proxy" },
+    }));
+    try testing.expectEqual(1, fake.dials);
+}
+
+test "proxy_env refuses a fixed destination or raw proxy credentials (RFC 9110 §11.7.2)" {
+    var client: Client = undefined;
+    try client.init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+    const url = "https://example.test/";
+    try testing.expectError(error.InvalidConfig, client.fetch(url, .{
+        .method = .GET,
+        .proxy_env = .{ .https_proxy = "proxy" },
+        .address = try .parseLiteral("127.0.0.1:443"),
+    }));
+    try testing.expectError(error.InvalidConfig, client.fetch(url, .{
+        .method = .GET,
+        .proxy_env = .{ .no_proxy = "*" },
+        .headers = &.{.{ .name = "PrOxY-Authorization", .value = "Basic private" }},
+    }));
+}
 
 test "a reused h1 connection retries an unexpected TLS EOF before the response head" {
     // RFC 8446 §6.1: a TCP close without close_notify is a truncation, so the

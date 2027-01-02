@@ -26,11 +26,13 @@ pub const Options = @import("dispatch.zig").Options;
 pub const RequestOptions = @import("dispatch.zig").RequestOptions;
 pub const frame_queue = @import("frame_queue.zig");
 pub const plain = @import("plain.zig");
+pub const ProxyEnv = @import("proxy_env.zig").ProxyEnv;
 pub const transport = @import("transport.zig");
 
 test {
     _ = common;
     _ = Client;
+    _ = ProxyEnv;
     _ = Url;
     _ = transport;
     _ = BufferedWriter;

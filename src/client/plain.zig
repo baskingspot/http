@@ -1896,3 +1896,98 @@ test "credentials are stripped when a redirect leaves the origin" {
     try testing.expectEqual(@as(usize, 1), kept.len);
     try testing.expectEqualStrings("Accept", kept[0].name);
 }
+
+test "a redirect switches from proxy to direct and back (RFC 9112 §3.2.1, §3.2.2)" {
+    const io = testing.io;
+    const redirect = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:";
+    const end = "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    var origin: KeepAlive = undefined;
+    try origin.listen("", 1);
+    defer origin.listener.deinit(io);
+    var proxy: KeepAlive = undefined;
+    try proxy.listen("", 2);
+    defer proxy.listener.deinit(io);
+    // The proxied URL has a third, local port that never answers. An absolute
+    // request target alone cannot prove that the dial went to the proxy.
+    const loopback: IpAddress = try .parseLiteral("127.0.0.1:0");
+    var trap = try loopback.listen(io, .{ .mode = .stream });
+    defer trap.deinit(io);
+    const target_port = trap.socket.address.getPort();
+    const direct_port = origin.address.getPort();
+    var to_origin: [128]u8 = undefined;
+    var to_proxy: [128]u8 = undefined;
+    proxy.responses = &.{
+        try mem.print(&to_origin, redirect ++ "{d}/direct?q=1" ++ end, .{direct_port}),
+        "HTTP/1.1 200 OK" ++ end,
+    };
+    origin.response = try mem.print(&to_proxy, redirect ++ "{d}/back" ++ end, .{target_port});
+    var proxy_task = try io.concurrent(KeepAlive.serve, .{&proxy});
+    defer proxy_task.cancel(io) catch |err| ignoreError(err);
+    var direct_task = try io.concurrent(KeepAlive.serve, .{&origin});
+    defer direct_task.cancel(io) catch |err| ignoreError(err);
+
+    var client: dispatch.Client = undefined;
+    try client.init(testing.allocator, io, .{});
+    defer client.deinit();
+    var text: [64]u8 = undefined;
+    var address: [32]u8 = undefined;
+    var bypass: [32]u8 = undefined;
+    const start = try mem.print(&text, "http://127.0.0.1:{d}/start", .{target_port});
+    var response = try client.fetch(start, .{
+        .method = .GET,
+        .deadline = try redirectDeadline(),
+        .proxy_env = .{
+            .http_proxy = try mem.print(&address, "127.0.0.1:{d}", .{proxy.address.getPort()}),
+            .no_proxy = try mem.print(&bypass, "127.0.0.1:{d}", .{direct_port}),
+        },
+    });
+    defer response.body.close();
+    try testing.expectEqual(.ok, response.head.status);
+    var want: [256]u8 = undefined;
+    try testing.expectEqualStrings(
+        try mem.print(&want, "http://127.0.0.1:{d}/back", .{target_port}),
+        response.final_url.?,
+    );
+    try direct_task.await(io);
+    try proxy_task.await(io);
+    const host = " HTTP/1.1\r\nHost: 127.0.0.1:{0d}\r\n\r\n";
+    try testing.expectEqualStrings(
+        try mem.print(&want, "GET /direct?q=1" ++ host, .{direct_port}),
+        origin.captured[0..origin.captured_len],
+    );
+    const target = "GET http://127.0.0.1:{0d}";
+    try testing.expectEqualStrings(try mem.print(
+        &want,
+        target ++ "/start" ++ host ++ target ++ "/back" ++ host,
+        .{target_port},
+    ), proxy.captured[0..proxy.captured_len]);
+}
+
+test "an explicit proxy overrides proxy_env on every hop (RFC 9110 §11.7.2, §15.4)" {
+    const io = testing.io;
+    var peer: KeepAlive = undefined;
+    try peer.listen("", 1);
+    defer peer.listener.deinit(io);
+    peer.responses = &.{
+        "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    };
+    var serving = try io.concurrent(KeepAlive.serve, .{&peer});
+    defer serving.cancel(io) catch |err| ignoreError(err);
+    var client: dispatch.Client = undefined;
+    try client.init(testing.allocator, io, .{});
+    defer client.deinit();
+    var response = try client.fetch("http://origin.test/first", .{
+        .method = .GET,
+        .deadline = try redirectDeadline(),
+        .address = peer.address,
+        .proxy = proxyAt(&peer, "Basic explicit"),
+        .proxy_env = .{ .http_proxy = "bad:0", .no_proxy = "*" },
+    });
+    defer response.body.close();
+    try testing.expectEqual(.ok, response.head.status);
+    try serving.await(io);
+    const wire = peer.captured[0..peer.captured_len];
+    try testing.expectEqual(2, mem.count(u8, wire, "GET http://origin.test/"));
+    try testing.expectEqual(2, mem.count(u8, wire, "Proxy-Authorization: Basic explicit\r\n"));
+}
