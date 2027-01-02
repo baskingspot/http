@@ -1388,6 +1388,10 @@ pub const Session = struct {
         mem.writeInt(u32, &payload, @backingInt(code), .big);
         try self.appendFrame(allocator, .rst_stream, 0, id, &payload);
         _ = self.removeStream(id, .local_reset);
+        // Finish the peer's field block for HPACK, not for the caller (§4.3).
+        if (self.pending) |*pending| {
+            if (pending.stream_id == id) pending.disposition = .drop;
+        }
     }
 
     /// Send a local SETTINGS change. Only the entries supplied are sent; the
@@ -2762,6 +2766,56 @@ fn expectLateTrailersKeepTableInStep(field_count: usize, value_len: usize) !void
         else => return error.TestUnexpectedResult,
     }
     try testing.expectEqual(State.open, client.state);
+}
+
+test "a reset during HEADERS drops only the matching event (RFC 9113 §4.3, §5.1, §6.10)" {
+    const gpa = testing.allocator;
+    const Case = enum { same_stream, other_stream, invalid_index, wrong_stream };
+    for ([_]Case{ .same_stream, .other_stream, .invalid_index, .wrong_stream }) |case| {
+        var client: Session = try .init(gpa, .{ .role = .client });
+        defer client.deinit(gpa);
+        var server: Session = try .init(gpa, .{ .role = .server });
+        defer server.deinit(gpa);
+        try handshake(&client, &server, gpa);
+        const first = try requestForReset(&client, &server, true);
+        const second = try requestForReset(&client, &server, true);
+
+        // The first fragment contains only :status 200 (RFC 7541 Appendix A).
+        try server.appendFrame(gpa, .headers, 0, first, "\x88");
+        try transfer(&server, &client);
+        try testing.expectEqual(@as(?Event, null), try client.nextEvent(gpa));
+        const canceled = if (case == .other_stream) second else first;
+        try client.submitReset(gpa, canceled, .cancel);
+        try testing.expectEqual(frame.ErrorCode.cancel, try nextReset(&client, canceled));
+
+        // Insert x: v, or use the forbidden index zero (RFC 7541 §6.1, §6.2.1).
+        const id = if (case == .wrong_stream) second else first;
+        const block: []const u8 = if (case == .invalid_index) "\x80" else "\x40\x01x\x01v";
+        try server.appendFrame(gpa, .continuation, frame.flags.end_headers, id, block);
+        try transfer(&server, &client);
+        const event = try client.nextEvent(gpa);
+        switch (case) {
+            .same_stream => {
+                try testing.expectEqual(@as(?Event, null), event);
+                // The second response references the discarded field at index 62.
+                try server.appendFrame(gpa, .headers, frame.flags.end_headers, second, "\x88\xbe");
+                try transfer(&server, &client);
+                const response = (try client.nextEvent(gpa)).?.response;
+                try testing.expectEqual(second, response.stream_id);
+                try testing.expectEqualStrings("v", response.head.headers.get("x").?);
+            },
+            .other_stream => try testing.expectEqual(first, event.?.response.stream_id),
+            .invalid_index => try testing.expectEqual(
+                frame.ErrorCode.compression_error,
+                event.?.connection_error.code,
+            ),
+            .wrong_stream => try testing.expectEqual(
+                frame.ErrorCode.protocol_error,
+                event.?.connection_error.code,
+            ),
+        }
+        if (!client.isClosed()) try testing.expect(!client.hasPendingOutput());
+    }
 }
 
 test "a late HEADERS on a locally reset stream still updates the HPACK table" {
