@@ -1229,8 +1229,11 @@ core.
 `MAX_CONCURRENT_STREAMS`. Both engine types accept `idle_timeout`,
 `total_timeout`, `head_timeout`, and `body_timeout`. Each defaults to zero
 (disabled). In the direct engine, a connection deadline cancels pending I/O
-and returns `error.Timeout`. Timed I/O requires `std.Io.concurrent` and a
-transport that supports cancellation. Handler deadlines only wake the handler.
+and returns `error.Timeout`. Handler deadlines only wake the handler.
+
+Timed I/O and graceful shutdown require a transport that supports cancellation.
+Allow two `std.Io.concurrent` tasks per direct connection in addition to its
+driver. A write can start before a read finishes.
 
 For graceful shutdown, share a `var stop: h2.engine.direct.Drain = .init` with
 `Config.drain = &stop`. Call `stop.requestStop(io)` once. The direct engine
