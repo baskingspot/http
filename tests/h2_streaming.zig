@@ -18,6 +18,55 @@ const Exchange = http.h2.engine.Exchange;
 const Handler = http.h2.engine.Handler;
 const time = @import("stdx").time;
 
+const mux_test = @import("h2_mux.zig");
+
+test "h2c mux: cancel one of two active responses on one socket (RFC 9113 §5, §6.4)" {
+    const io = testing.io;
+    const gpa = testing.allocator;
+    const address: Io.net.IpAddress = try .parseLiteral("127.0.0.1:0");
+    var listener = try address.listen(io, .{ .mode = .stream });
+    defer listener.deinit(io);
+    const url: http.client.Url = try .parse(gpa, "http://ztls.server.test/");
+    defer url.deinit(gpa);
+    const limit = Io.Clock.now(.awake, io).addDuration(.fromSeconds(5));
+    const deadline: time.OptionalTimestamp = try .init(try .fromStd(limit));
+    var connector: http.client.plain.Connector = .init(.{ .protocol = .h2 });
+    var connection = try connector.handle().connect(.{
+        .io = io,
+        .gpa = gpa,
+        .url = url,
+        .address = listener.socket.address,
+        .deadline = deadline,
+    });
+    const peer = listener.accept(io) catch |err| {
+        connection.deinit();
+        return err;
+    };
+    defer peer.close(io);
+    var mux: client_mod.mux.Mux = undefined;
+    mux.init(gpa, io, connection, .{
+        .allocator = gpa,
+        .max_streams = 2,
+        .read_deadline = deadline,
+    }) catch |err| {
+        connection.deinit();
+        return err;
+    };
+    defer mux.deinit();
+
+    var input: [1024]u8 = undefined;
+    var output: [8192]u8 = undefined;
+    var reader = peer.reader(io, &input);
+    var writer = peer.writer(io, &output);
+    const args = .{ &reader.interface, &writer.interface, .http };
+    var serving = try io.concurrent(mux_test.serve, args);
+    defer serving.cancel(io) catch |err| {
+        _ = @errorName(err);
+    };
+    try mux_test.exchange(&mux, .http, deadline);
+    try serving.await(io);
+}
+
 /// Read the next piece of a response body, or null at a clean end.
 fn readBody(body: http.client.Body, buffer: []u8) !?[]const u8 {
     var writer = Io.Writer.fixed(buffer);
