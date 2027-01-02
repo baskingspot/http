@@ -22,7 +22,7 @@ All notable changes to http are recorded here. The format follows
 
 ### Fixed
 
-- `h2.Session` no longer closes the connection or sends a second reset when late DATA or HEADERS arrive after `REFUSED_STREAM` (#84).
+- `h2.Session` keeps the connection open after `REFUSED_STREAM` and sends no second reset for late DATA, HEADERS, PRIORITY, or WINDOW_UPDATE frames (#84).
 - `Client.send` retries a reused connection once on a fresh dial when an idle
   peer closed it. This retry covers a TLS peer that skipped `close_notify` and
   left `error.ReadFailed` with `error.UnexpectedEof` on `readCause`, and a

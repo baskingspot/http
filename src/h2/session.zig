@@ -1627,6 +1627,11 @@ pub const Session = struct {
         id: u31,
         code: frame.ErrorCode,
     ) Error!?Event {
+        // REFUSED_STREAM is the first reset: onHeaders records the closure
+        // before HPACK finishes. Do not report later stream errors (§5.4).
+        if (code != .refused_stream and !self.streams.contains(id) and
+            self.closedReason(id) == .local_reset) return null;
+
         var payload: [4]u8 = undefined;
         mem.writeInt(u32, &payload, @backingInt(code), .big);
         try self.appendFrame(allocator, .rst_stream, 0, id, &payload);
@@ -3255,6 +3260,71 @@ test "stream limit decodes late HEADERS after closed-list eviction (RFC 9113 §4
     try expectLastFieldIndexed(&client, &server, next, &fields);
 }
 
+/// Stream 3 is the first refusal. Exercise both its exact entry and the
+/// fallback after eviction. No stream error can cause a second reset (§5.4).
+fn expectNoSecondReset(kind: frame.FrameType, flags: u8, payload: []const u8) !void {
+    const gpa = testing.allocator;
+    for ([_]u16{ 1, closed_capacity + 1 }) |count| {
+        var client: Session = try .init(gpa, .{ .role = .client });
+        defer client.deinit(gpa);
+        var server: Session = try .init(gpa, .{ .role = .server, .max_streams = 1 });
+        defer server.deinit(gpa);
+        const ids = try refuseAtLimit(&client, &server, count);
+        try testing.expectEqual(@as(u31, 3), ids[1]);
+        try client.appendFrame(gpa, kind, flags, ids[1], payload);
+        try transfer(&client, &server);
+        try testing.expectEqual(@as(?Event, null), try server.nextEvent(gpa));
+        try testing.expectEqual(@as(usize, 0), server.queuedOutput());
+
+        if (kind == .headers) {
+            // The live request references the discarded block's new entry at index 62.
+            const end = frame.flags.end_headers | frame.flags.end_stream;
+            try client.appendFrame(gpa, .headers, end, ids[0], "\xbe");
+            try transfer(&client, &server);
+            const trailers = (try server.nextEvent(gpa)).?.trailers;
+            try testing.expectEqual(ids[0], trailers.stream_id);
+            try testing.expectEqualStrings("v", trailers.headers.get("x").?);
+        }
+    }
+}
+
+test "stream limit decodes late self-dependent HEADERS (RFC 9113 §4.3, §5.1)" {
+    const flags = frame.flags.priority | frame.flags.end_headers | frame.flags.end_stream;
+    // Dependency 3, weight 1, then x: v with incremental indexing (RFC 7541 §6.2.1).
+    try expectNoSecondReset(.headers, flags, "\x00\x00\x00\x03\x00\x40\x01x\x01v");
+}
+
+test "stream limit ignores a late PRIORITY self-dependency (RFC 9113 §5.4.2, §6.3)" {
+    try expectNoSecondReset(.priority, 0, "\x00\x00\x00\x03\x00");
+}
+
+test "stream limit does not report a late zero WINDOW_UPDATE twice (RFC 9113 §5.4, §6.9)" {
+    try expectNoSecondReset(.window_update, 0, "\x00\x00\x00\x00");
+}
+
+test "stream limit still reports a live stream error between evictions (RFC 9113 §5.4)" {
+    const gpa = testing.allocator;
+    var client: Session = try .init(gpa, .{ .role = .client });
+    defer client.deinit(gpa);
+    var server: Session = try .init(gpa, .{ .role = .server, .max_streams = 1 });
+    defer server.deinit(gpa);
+    const ids = try refuseAtLimit(&client, &server, 1);
+    try client.submitReset(gpa, ids[0], .cancel);
+    try transfer(&client, &server);
+    try testing.expectEqual(ids[0], (try server.nextEvent(gpa)).?.reset.stream_id);
+
+    // Refusals 3 and 7 fall out of the ring. Stream 5 stays live between them.
+    const live = try client.submitRequest(gpa, &request_fields, false);
+    try transfer(&client, &server);
+    try testing.expectEqual(live, (try server.nextEvent(gpa)).?.request.stream_id);
+    _ = try refuseLateRequests(&client, &server, closed_capacity + 1);
+    try client.appendFrame(gpa, .window_update, 0, live, "\x00\x00\x00\x00");
+    try transfer(&client, &server);
+    const event = (try server.nextEvent(gpa)) orelse return error.MissingEvent;
+    try testing.expectEqual(live, event.reset.stream_id);
+    try testing.expectEqual(frame.ErrorCode.protocol_error, try nextReset(&server, live));
+}
+
 test "stream limit keeps live and known closures distinct between evictions (RFC 9113 §5.1)" {
     const gpa = testing.allocator;
     var client: Session = try .init(gpa, .{ .role = .client });
@@ -3303,6 +3373,8 @@ test "stream limit preserves frame errors after eviction (RFC 9113 §4.3, §5.1,
     const Case = struct { frame.FrameType, u31, []const u8, frame.ErrorCode };
     for ([_]Case{
         .{ .data, 0, "x", .protocol_error },
+        .{ .priority, 0, "\x00\x00\x00\x00\x00", .protocol_error },
+        .{ .window_update, 0, "\x00\x00\x00\x00", .protocol_error },
         .{ .headers, 1, "", .protocol_error },
         .{ .data, 6, "x", .protocol_error },
         .{ .headers, 6, "", .protocol_error },
