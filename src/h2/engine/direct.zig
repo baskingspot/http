@@ -30,9 +30,9 @@ pub const BodyMode = connection_mod.BodyMode;
 // ast-grep-ignore: public-struct-field-default -- options bag; defaults are the policy
 pub const Config = struct {
     allocator: Allocator,
-    /// Transport read scratch fed to `Connection.receive`.
+    /// Scratch for `Connection.receive`. Keep it separate from both I/O buffers.
     read_buffer: []u8,
-    /// The `std.Io` writer's buffer.
+    /// Writer storage for `serve` and `run`. `serveIo` uses `writer.buffer`.
     write_buffer: []u8,
     /// Engine slot count and the session's MAX_CONCURRENT_STREAMS.
     max_streams: u16 = 128,
@@ -126,6 +126,9 @@ pub fn serve(
 /// TLS seam: a `tls_std` server hands its reader and writer here, and the h2
 /// session runs over decrypted bytes.
 ///
+/// `config.read_buffer`, `reader.buffer`, and `writer.buffer` must be disjoint.
+/// Overlap returns `error.OverlappingBuffers` before any I/O.
+///
 /// Timed I/O requires `Io.concurrent` and cancelable transport operations.
 /// A handler wake leaves one read in flight, so the reader must support a
 /// concurrent writer. `tls_std` supports this. Without `wait_fd` or connection
@@ -145,6 +148,12 @@ pub fn serveIo(
     config: Config,
 ) !void {
     if (config.read_buffer.len == 0) return error.NoBuffer;
+    // A flush can run while the reader owns its destination or while the
+    // session still needs the tail of a previous read.
+    if (overlaps(config.read_buffer, writer.buffer) or
+        overlaps(config.read_buffer, reader.buffer) or
+        overlaps(reader.buffer, writer.buffer)) return error.OverlappingBuffers;
+
     const started: Io.Timestamp = .now(io, .awake);
     var conn: Connection = try .init(.{
         .allocator = config.allocator,
@@ -222,6 +231,13 @@ pub fn serveIo(
         stall_at = null;
         input = config.read_buffer[0..n];
     }
+}
+
+fn overlaps(a: []const u8, b: []const u8) bool {
+    if (a.len == 0 or b.len == 0) return false;
+    const left = @intFromPtr(a.ptr);
+    const right = @intFromPtr(b.ptr);
+    return if (left <= right) right - left < a.len else left - right < b.len;
 }
 
 /// Copy up to `read_buffer.len` bytes out of the reader's own buffer. Never

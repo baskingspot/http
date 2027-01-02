@@ -459,6 +459,63 @@ test "the direct engine sends a trailer section after the body" {
     try testing.expect(data_seen);
 }
 
+test "direct rejects overlapping buffers before it sends SETTINGS (RFC 9113 §3.4)" {
+    var storage: [256]u8 = undefined;
+    const scratch = storage[64..128];
+    const separate = storage[128..];
+    var app: TestApp = .{};
+    for ([_]struct { []u8, []u8 }{
+        .{ separate, scratch }, // Equal writer and scratch.
+        .{ separate, storage[0..65] }, // One byte on the left.
+        .{ separate, storage[127..128] }, // One byte on the right.
+        .{ scratch, separate }, // Reader and scratch.
+        .{ separate, storage[192..] }, // Reader and writer.
+    }) |buffers| {
+        const input, const output = buffers;
+        var reader: Io.Reader = .fixed(input);
+        reader.tossBuffered(); // Even an empty reader can refill its buffer.
+        var sink: Io.Writer.Discarding = .init(output);
+        try testing.expectError(error.OverlappingBuffers, engine.serveIo(
+            testing.io,
+            &reader,
+            &sink.writer,
+            app.handler(),
+            .{ .allocator = testing.allocator, .read_buffer = scratch, .write_buffer = &.{} },
+        ));
+        try testing.expectEqual(0, sink.fullCount());
+    }
+}
+
+test "direct accepts adjacent and empty I/O buffers (RFC 9113 §3.4)" {
+    var storage: [256]u8 = undefined;
+    const scratch = storage[64..128];
+    // An empty slice points inside the scratch area but owns no bytes.
+    const empty = storage[65..65];
+    var app: TestApp = .{};
+    for ([_]struct { []u8, []u8 }{
+        .{ storage[0..64], storage[128..] },
+        .{ empty, empty },
+    }) |buffers| {
+        const input, const output = buffers;
+        var reader: Io.Reader = .fixed(input);
+        reader.tossBuffered();
+        var sink: Io.Writer.Discarding = .init(output);
+        try engine.serveIo(testing.io, &reader, &sink.writer, app.handler(), .{
+            .allocator = testing.allocator,
+            .read_buffer = scratch,
+            .write_buffer = scratch, // `serveIo` only uses the supplied writer.
+        });
+        try testing.expect(sink.fullCount() > 0);
+        try testing.expectError(error.NoBuffer, engine.serveIo(
+            testing.io,
+            &reader,
+            &sink.writer,
+            app.handler(),
+            .{ .allocator = testing.allocator, .read_buffer = empty, .write_buffer = &.{} },
+        ));
+    }
+}
+
 test "a zero read in a split request head is not EOF" {
     var client: http.h2.Session = try .init(testing.allocator, .{
         .role = .client,
