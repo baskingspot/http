@@ -396,9 +396,9 @@ pub const Client = struct {
                 return response;
             }
 
-            // Credentials are for the origin that was asked, not the next one.
-            if (next.port != current.port or !mem.eql(u8, next.host, current.host)) {
-                if (filtered) |headers| self.allocator.free(headers);
+            // Strip credentials once. Even a redirect back to the first
+            // origin must not restore them.
+            if (filtered == null and !sameOrigin(current, next)) {
                 filtered = try stripCredentials(self.allocator, options.headers);
             }
 
@@ -407,6 +407,12 @@ pub const Client = struct {
             next_storage = 1 - next_storage;
             hops += 1;
         }
+    }
+
+    // RFC 9110 §4.3.1: Url already normalizes the scheme and port.
+    fn sameOrigin(a: Url, b: Url) bool {
+        return a.scheme == b.scheme and a.port == b.port and
+            std.ascii.eqlIgnoreCase(a.host, b.host);
     }
 
     /// Expose the credential filter to the tests next to the client.
@@ -663,6 +669,16 @@ pub const Client = struct {
         }
     }
 };
+
+test "redirect origins normalize host case and the default port (RFC 9110 §4.3.1)" {
+    const origin: Url = try .parse(testing.allocator, "https://Example.test/");
+    const same: Url = try .parse(testing.allocator, "https://example.test:443/path");
+    const port: Url = try .parse(testing.allocator, "https://example.test:8443/");
+    const host: Url = try .parse(testing.allocator, "https://sub.example.test/");
+    try testing.expect(Client.sameOrigin(origin, same));
+    try testing.expect(!Client.sameOrigin(origin, port));
+    try testing.expect(!Client.sameOrigin(origin, host));
+}
 
 test "attached mode reaches the h1 adapter" {
     var reader = Io.Reader.failing;

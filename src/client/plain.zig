@@ -1294,6 +1294,14 @@ const KeepAlive = struct {
         response: []const u8,
         connection_budget: usize,
     ) !void {
+        try self.listen(response, connection_budget);
+        errdefer self.listener.deinit(self.io);
+        self.thread = try .spawn(.{}, run, .{self});
+    }
+
+    // A redirect test starts `serve` as a cancelable task. A wrong route
+    // must not leave a test thread in accept while the test unwinds.
+    fn listen(self: *KeepAlive, response: []const u8, connection_budget: usize) !void {
         self.* = .{
             .io = testing.io,
             .listener = undefined,
@@ -1307,7 +1315,6 @@ const KeepAlive = struct {
             .reuse_address = true,
         });
         self.address.setPort(self.listener.socket.address.getPort());
-        self.thread = try .spawn(.{}, run, .{self});
     }
 
     fn deinit(self: *KeepAlive) void {
@@ -1817,6 +1824,64 @@ test "credentials that would add a field, or fill the head, are refused" {
         const proxy: transport.Proxy = .{ .host = "p", .port = 1, .authorization = value };
         try testing.expectError(error.InvalidProxy, writeConnect(&buffer, url, proxy));
     }
+}
+
+fn redirectDeadline() !time.OptionalTimestamp {
+    const end = Io.Timestamp.now(testing.io, .awake).addDuration(.fromSeconds(5));
+    return .init(try .fromStd(end));
+}
+
+test "a scheme change strips credentials even on the same port (RFC 9110 §4.3.1, §15.4)" {
+    // Both schemes go to the same pinned test peer. Only the HTTP client
+    // sees the original scheme. The fixture does not need a TLS handshake.
+    const MockTls = struct {
+        fn connect(_: *anyopaque, context: transport.Context) anyerror!transport.Connection {
+            var local = context;
+            local.url.scheme = .http;
+            return (try Connection.open(local, .{})).handle();
+        }
+    };
+    const io = testing.io;
+    const redirect = "HTTP/1.1 302 Found\r\nLocation: ";
+    const end = "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    var peer: KeepAlive = undefined;
+    try peer.listen("", 4);
+    defer peer.listener.deinit(io);
+    peer.responses = &.{
+        redirect ++ "/same" ++ end,
+        redirect ++ "http://origin.test:8443/plain" ++ end,
+        redirect ++ "https://origin.test:8443/back" ++ end,
+        "HTTP/1.1 200 OK" ++ end,
+    };
+    var serving = try io.concurrent(KeepAlive.serve, .{&peer});
+    defer serving.cancel(io) catch |err| ignoreError(err);
+    var client: dispatch.Client = undefined;
+    try client.init(testing.allocator, io, .{
+        .tls = .{ .ptr = undefined, .vtable = &.{ .connect = MockTls.connect } },
+    });
+    defer client.deinit();
+    var response = try client.fetch("https://origin.test:8443/start", .{
+        .method = .GET,
+        .address = peer.address,
+        .deadline = try redirectDeadline(),
+        .proxy = proxyAt(&peer, "Basic proxy"),
+        .headers = &.{
+            .{ .name = "Authorization", .value = "Bearer origin" },
+            .{ .name = "Cookie", .value = "a=b" },
+        },
+    });
+    defer response.body.close();
+    try testing.expectEqual(.ok, response.head.status);
+    try serving.await(io);
+    const credentials = "Authorization: Bearer origin\r\nCookie: a=b\r\n";
+    const host = "Host: origin.test:8443\r\n\r\n";
+    try testing.expectEqualStrings(
+        "GET /start HTTP/1.1\r\n" ++ credentials ++ host ++
+            "GET /same HTTP/1.1\r\n" ++ credentials ++ host ++
+            "GET http://origin.test:8443/plain HTTP/1.1\r\nProxy-Authorization: Basic proxy\r\n" ++
+            host ++ "GET /back HTTP/1.1\r\n" ++ host,
+        peer.captured[0..peer.captured_len],
+    );
 }
 
 test "credentials are stripped when a redirect leaves the origin" {
