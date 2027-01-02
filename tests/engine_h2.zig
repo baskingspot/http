@@ -722,8 +722,14 @@ test "direct timeouts cancel a silent read without wait_fd (RFC 9113 §6.1, §6.
     }
 }
 
-const DelayedInput = struct {
-    const Part = struct { delay: Io.Duration, bytes: []const u8 };
+/// Only a read advances the awake clock. Real workers still run the read and
+/// write tasks, but scheduler latency cannot change their completion times.
+const TimedInput = struct {
+    const Part = struct { at_ms: u32, bytes: []const u8 };
+
+    threaded: Io.Threaded,
+    vtable: Io.VTable = undefined,
+    elapsed_ms: std.atomic.Value(u32) = .init(0),
 
     reader: Io.Reader = .{
         .vtable = &.{ .stream = stream, .readVec = readVec },
@@ -733,18 +739,53 @@ const DelayedInput = struct {
     },
     parts: []const Part,
 
+    fn init(parts: []const Part) TimedInput {
+        return .{ .threaded = .init(testing.allocator, .{}), .parts = parts };
+    }
+
+    fn deinit(self: *TimedInput) void {
+        self.threaded.deinit();
+        self.* = undefined;
+    }
+
+    fn io(self: *TimedInput) Io {
+        var result = self.threaded.io();
+        self.vtable = result.vtable.*;
+        self.vtable.now = now;
+        self.vtable.futexWait = waitForTask;
+        result.vtable = &self.vtable;
+        return result;
+    }
+
+    fn now(userdata: ?*anyopaque, clock: Io.Clock) Io.Timestamp {
+        std.debug.assert(clock == .awake);
+        const threaded: *Io.Threaded = @ptrCast(@alignCast(userdata));
+        const self: *TimedInput = @alignCast(@fieldParentPtr("threaded", threaded));
+        return .fromNanoseconds(@as(i96, self.elapsed_ms.load(.acquire)) * std.time.ns_per_ms);
+    }
+
+    fn waitForTask(
+        userdata: ?*anyopaque,
+        ptr: *const u32,
+        expected: u32,
+        _: Io.Timeout,
+    ) Io.Cancelable!void {
+        // Every scripted operation completes. Never pass a simulated absolute
+        // deadline to the host clock. The engine checks it after the read.
+        const threaded: *Io.Threaded = @ptrCast(@alignCast(userdata));
+        try threaded.io().futexWait(u32, ptr, expected);
+    }
+
     fn stream(_: *Io.Reader, _: *Io.Writer, _: Io.Limit) Io.Reader.StreamError!usize {
         unreachable;
     }
 
     fn readVec(r: *Io.Reader, data: [][]u8) Io.Reader.Error!usize {
-        const self: *DelayedInput = @alignCast(@fieldParentPtr("reader", r));
+        const self: *TimedInput = @alignCast(@fieldParentPtr("reader", r));
         if (self.parts.len == 0) return error.EndOfStream;
         const part = self.parts[0];
         self.parts = self.parts[1..];
-        if (part.delay.nanoseconds != 0) {
-            testing.io.sleep(part.delay, .awake) catch return error.ReadFailed;
-        }
+        self.elapsed_ms.store(part.at_ms, .release);
         @memcpy(data[0][0..part.bytes.len], part.bytes);
         return part.bytes.len;
     }
@@ -761,15 +802,16 @@ test "direct body timeout starts after the head read (RFC 9113 §6.1, §6.2)" {
     var body: [128]u8 = undefined;
     const body_len = client.send(&body);
     // The body would already be late if the driver used its pre-read clock.
-    var reader: DelayedInput = .{ .parts = &.{
-        .{ .delay = .fromMilliseconds(200), .bytes = head[0..head_len] },
-        .{ .delay = .zero, .bytes = body[0..body_len] },
-    } };
+    var reader: TimedInput = .init(&.{
+        .{ .at_ms = 200, .bytes = head[0..head_len] },
+        .{ .at_ms = 299, .bytes = body[0..body_len] },
+    });
+    defer reader.deinit();
     var response: [1024]u8 = undefined;
     var writer: Io.Writer = .fixed(&response);
     var read_buffer: [1024]u8 = undefined;
     var app: TestApp = .{};
-    try engine.serveIo(testing.io, &reader.reader, &writer, app.handler(), .{
+    try engine.serveIo(reader.io(), &reader.reader, &writer, app.handler(), .{
         .allocator = gpa,
         .read_buffer = &read_buffer,
         .write_buffer = &.{},
@@ -786,18 +828,19 @@ test "input progress resets idle but not total (RFC 9113 §3.4)" {
     _ = try client.submitRequest(gpa, &request_fields, true);
     var request: [1024]u8 = undefined;
     const len = client.send(&request);
-    const parts = [_]DelayedInput.Part{
-        .{ .delay = .fromMilliseconds(100), .bytes = request[0..1] },
-        .{ .delay = .fromMilliseconds(100), .bytes = request[1..2] },
-        .{ .delay = .fromMilliseconds(100), .bytes = request[2..len] },
+    const parts = [_]TimedInput.Part{
+        .{ .at_ms = 100, .bytes = request[0..1] },
+        .{ .at_ms = 200, .bytes = request[1..2] },
+        .{ .at_ms = 300, .bytes = request[2..len] },
     };
     for ([_]Io.Duration{ .zero, .fromMilliseconds(250) }) |total| {
-        var reader: DelayedInput = .{ .parts = &parts };
+        var reader: TimedInput = .init(&parts);
+        defer reader.deinit();
         var response: [1024]u8 = undefined;
         var writer: Io.Writer = .fixed(&response);
         var read_buffer: [1024]u8 = undefined;
         var app: TestApp = .{};
-        const result = engine.serveIo(testing.io, &reader.reader, &writer, app.handler(), .{
+        const result = engine.serveIo(reader.io(), &reader.reader, &writer, app.handler(), .{
             .allocator = gpa,
             .read_buffer = &read_buffer,
             .write_buffer = &.{},
@@ -805,6 +848,7 @@ test "input progress resets idle but not total (RFC 9113 §3.4)" {
             .idle_timeout = .fromMilliseconds(200),
             .total_timeout = total,
         });
+        try testing.expectEqual(0, reader.parts.len);
         if (total.nanoseconds == 0) {
             try result;
             try testing.expectEqual(1, app.seen);
